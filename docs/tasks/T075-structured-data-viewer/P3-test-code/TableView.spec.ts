@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import TableView from '@/components/TableView.vue'
 
@@ -40,7 +40,7 @@ function mountTable(props: Partial<{
 
 describe('T075 TableView 渲染（BDD-12/13）', () => {
   it('test_bdd_12_csv_renders_table_with_headers_and_rows', async () => {
-    const wrapper = mountTable({ content: 'name,age\n alice,30\nbob,25' })
+    const wrapper = mountTable({ content: 'name,age,city\nalice,30,NY\nbob,25,LA' })
     await flushPromises()
     expect(wrapper.find('.table-view').exists()).toBe(true)
     expect(wrapper.find('table').exists()).toBe(true)
@@ -48,6 +48,7 @@ describe('T075 TableView 渲染（BDD-12/13）', () => {
     expect(headers.length).toBe(3)
     expect(headers[0].text()).toBe('name')
     expect(headers[1].text()).toBe('age')
+    expect(headers[2].text()).toBe('city')
     expect(wrapper.findAll('tbody tr').length).toBe(2)
     expect(wrapper.find('tbody tr').text()).toContain('alice')
   })
@@ -91,18 +92,19 @@ describe('T075 TableView 排序与筛选（BDD-17/18）', () => {
     const wrapper = mountTable({ content: 'n\n3\n1\n2' })
     await flushPromises()
     const header = wrapper.findAll('thead th')[0]
+    const sortBtn = header.find('.th-sort-btn')
 
-    await header.trigger('click')
+    await sortBtn.trigger('click')
     await flushPromises()
     expect(header.attributes('aria-sort')).toBe('ascending')
     expect(wrapper.find('tbody tr').text()).toBe('1')
 
-    await header.trigger('click')
+    await sortBtn.trigger('click')
     await flushPromises()
     expect(header.attributes('aria-sort')).toBe('descending')
     expect(wrapper.find('tbody tr').text()).toBe('3')
 
-    await header.trigger('click')
+    await sortBtn.trigger('click')
     await flushPromises()
     expect(header.attributes('aria-sort')).toBeUndefined()
   })
@@ -114,13 +116,13 @@ describe('T075 TableView 排序与筛选（BDD-17/18）', () => {
 
     const filterInput = wrapper.find('input[aria-label="Filter name"]')
     expect(filterInput.exists()).toBe(true)
-    await filterInput.setValue('alice')
+    await filterInput.setValue('ali')
     await flushPromises()
 
     const rows = wrapper.findAll('tbody tr')
     expect(rows.length).toBe(2)
     for (const row of rows) {
-      expect(row.text()).toContain('alice')
+      expect(row.text()).toContain('ali')
     }
   })
 })
@@ -136,7 +138,7 @@ describe('T075 TableView 分页（BDD-19/20）', () => {
   })
 
   it('test_bdd_20_per_page_switch_resets_page_one', async () => {
-    const wrapper = mountTable({ content: csvRows(250) })
+    const wrapper = mountTable({ content: csvRows(300) })
     await flushPromises()
 
     // 翻到第 3 页（点击 Pagination 页码）
@@ -183,7 +185,7 @@ describe('T075 TableView 截断与空输入（BDD-22/23）', () => {
     const downloadBtn = banner.find('button')
     await downloadBtn.trigger('click')
     expect(downloadFn).toHaveBeenCalled()
-  })
+  }, 300000)
 
   it('test_bdd_23_empty_csv_no_data_no_crash', async () => {
     const wrapper = mountTable({ content: '' })

@@ -108,15 +108,16 @@ test.describe('T075 Desktop 1280x800', () => {
     await gotoEntry(page, 't075-csv')
     await expect(page.locator('.table-view')).toBeVisible({ timeout: 10000 })
     const ageHeader = page.locator('thead th').nth(1)
+    const ageSortBtn = ageHeader.locator('.th-sort-btn')
 
-    await ageHeader.click()
+    await ageSortBtn.click()
     await expect(ageHeader).toHaveAttribute('aria-sort', 'ascending')
     await expect(page.locator('tbody tr').first()).toContainText('user0')
 
-    await ageHeader.click()
+    await ageSortBtn.click()
     await expect(ageHeader).toHaveAttribute('aria-sort', 'descending')
 
-    await ageHeader.click()
+    await ageSortBtn.click()
     await expect(ageHeader).not.toHaveAttribute('aria-sort', /ascending|descending/)
   })
 
