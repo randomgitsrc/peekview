@@ -3,3 +3,6 @@
 {"cmd":"check-gate.py P0","event":"gate_run","exit":2,"phase":"P0","prev_hash":"aaa0d00e4568928f6a06f0150ea5f1485ede104672591f2a56149beb902e3b17","runner":"pre-commit","ts":"2026-11-28T19:14:35.513160Z"}
 {"event":"state_transition","from":"P0","phase":"P0","prev_hash":"d556f2f541ba53cdffb8e164c29bbc81f526da3e5dc6e941a1fc6fe26ab03f3c","to":"P0","ts":"2026-11-28T19:21:16.923982Z"}
 {"cmd":"check-gate.py P0","event":"gate_run","exit":2,"phase":"P0","prev_hash":"df5cc35cfc154dae7cb1c855fb57ff5d811d5f59cd782896dc3694abcfe3a5e2","runner":"pre-commit","ts":"2026-11-28T19:21:17.068433Z"}
+{"event":"state_transition","from":"P0","phase":"P1","prev_hash":"b61d0f138e62eee1e49afaabc405f65cbefeb346fd48e7ea70fe3ad31edae9c1","to":"P1","ts":"2026-11-28T21:56:57.845933Z"}
+{"event":"state_transition","from":"P0","phase":"P1","prev_hash":"c40cabcb631de46c64db19fd21c1e692780d38ec943381a2c4ab0a8e35209fbb","to":"P1","ts":"2026-11-28T21:57:23.468623Z"}
+{"cmd":"check-gate.py P1","event":"gate_run","exit":2,"phase":"P1","prev_hash":"042273a91681b354b9fbb5ffcccbf215545f441b21cf24918e7f9206567dda6e","runner":"pre-commit","ts":"2026-11-28T21:57:24.313031Z"}
