@@ -1,5 +1,5 @@
 task_id: TPV0107
-phase: P2
+phase: P3
 retries: {}
 meta:
   priority: high
@@ -56,10 +56,18 @@ history:
 - phase: P2
   action: gate-passed
   ts: '2026-11-29T12:00:00+00:00'
-  note: P2 完成（P2-design.md 定稿 md5 0fbef1cbf7918508518cc4d1fcbfdd84 / 2026 行 / 227160 B，candidate_count=3，
-    15 批 dispatch_plan）。两项独立专家评审全票 approved（plan-eng-review 经 5 轮严格排查收敛全部阻断 B1–B3/X1–X4/Z1–Z4；
-    plan-design-review r2 给出 8/8/8 分通过），由 review 组长汇总生成 P2-review.md（status=approved）。
-    核心锁定：单一来源 <AUTHZ-SPEC> YAML 块 + verify_spec_derived.py 12/12 checks PASS（含 create_app().openapi() 58 端点总账对账）；
-    decide() -> Decision(allow, failed_layer, reason) + layer_status（L3=401 / L2=403 / L4=deny_status[kind]）；
-    Q1–Q16 全部裁决；P1 表四 team 行 write/delete 两格以 [BASELINE_CHANGE] 更正为实测 404；UI 设计锁定路由归属、七态表与 ConfirmDialog Escape。
-    主 Agent 亲跑 check-gate.py P2 → exit 2，RECONCILE 0 mismatches。
+  note: P2 完成（P2-design.md 定稿 md5 0fbef1cbf7918508518cc4d1fcbfdd84 / 2026 行 / 227160
+    B，candidate_count=3， 15 批 dispatch_plan）。两项独立专家评审全票 approved（plan-eng-review 经
+    5 轮严格排查收敛全部阻断 B1–B3/X1–X4/Z1–Z4； plan-design-review r2 给出 8/8/8 分通过），由 review
+    组长汇总生成 P2-review.md（status=approved）。 核心锁定：单一来源 <AUTHZ-SPEC> YAML 块 + verify_spec_derived.py
+    12/12 checks PASS（含 create_app().openapi() 58 端点总账对账）； decide() -> Decision(allow,
+    failed_layer, reason) + layer_status（L3=401 / L2=403 / L4=deny_status[kind]）；
+    Q1–Q16 全部裁决；P1 表四 team 行 write/delete 两格以 [BASELINE_CHANGE] 更正为实测 404；UI 设计锁定路由归属、七态表与
+    ConfirmDialog Escape。 主 Agent 亲跑 check-gate.py P2 → exit 2，RECONCILE 0 mismatches。
+- phase: P3
+  action: gate-passed
+  ts: '2026-11-29T12:15:00+00:00'
+  note: P3 完成（按 3 包并行写红灯 + p3-test-lead 汇总生成唯一 P3-test-cases.md，覆盖 BDD-1..45 100% 映射及 P2-review.md §4 全部 8 项交接要点）。
+    Backend 8 个 test_tpv0107_*.py 共 55 用例（55 failed / 0 error / 0 Traceback，采用 importlib.util.find_spec 规避 A 类加载误判，check-platform-assumptions.py 0 命中）；
+    Frontend 新建 3 个 Vitest（19 failed）+ 1 个 Playwright E2E（tpv0107-auth-oauth.spec.ts 16 tests，双视口 + 清理钩子 + DOM 度量）；
+    MCP 新建 tpv0107_oauth.test.ts（16 failed）。主 Agent 亲跑 check-tdd-red.py exit 0、check-gate.py P3 exit 2。
