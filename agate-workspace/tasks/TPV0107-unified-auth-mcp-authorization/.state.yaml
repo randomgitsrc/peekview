@@ -1,5 +1,5 @@
 task_id: TPV0107
-phase: P1
+phase: P2
 retries: {}
 meta:
   priority: high
@@ -42,17 +42,24 @@ history:
 - phase: P1
   action: gate-passed
   ts: '2026-11-29T05:55:00+00:00'
-  note: 'P1 完成（45 条 BDD，risk=high，domains=backend/frontend/mcp/security，phases
-    P1–P8 全量无裁剪，ceremony=full）。两轮迭代：首轮 analyst 产 44 条 BDD → requirements-review
-    判 needs-revision（BLOCKER=7 / WARNING=10）→ 修复轮全修 7 BLOCKER + 7 WARNING 并新增 BDD-45（CSRF）
-    成 45 条 → 复审判 approved（BLOCKER=0，WARNING=10 其中 6 条为复审新发现）。主 Agent 亲跑
-    check-gate.py P1 → exit 2。S0 独立复核 P0 的 A1–A13 与 3.3/3.4 实测表，更正 P0 三处（require_admin
-    9 端点非 10；MCP token 转发点 2 处非 1；P0 漏第 4 类凭证 EntryShare——结构上已是 Grant）。补齐
-    P0 三项未测（U1 disable 立即失效 / U8 Key 撤销延迟首获数据 / U11 反向发现：登出与改密后旧 JWT
-    仍有效，现有系统唯一能使已签发凭证失效的路径是 disable）。新入库受 git 跟踪的基线探针
-    scripts/probe-runtime-baseline.py（48 格状态码矩阵 + A1–A13 静态断言；主 Agent 亲跑 exit 0）。
-    修复轮实测出两个 P0/P1 首轮均未记录的事实：① 设 PEEKVIEW_SERVER__API_KEY 时 .well-known/* 在中间件层
-    即 401；② server.api_key 为空时无凭证 DELETE 任意 entry 返 200 且真删除（allow_local 旁路，
-    api/entries.py:477）——后者由主 Agent 独立复现（公开与私有 entry 均中招，同环境 PATCH 正确 404），
-    并核实生产配置未设该 key 故旁路在生产生效；经裁决不纳入本任务范围（改变既有 local 模式部署语义，
-    属产品/兼容判断），登记为 §7 Q15 交 S1。'
+  note: P1 完成（45 条 BDD，risk=high，domains=backend/frontend/mcp/security，phases P1–P8
+    全量无裁剪，ceremony=full）。两轮迭代：首轮 analyst 产 44 条 BDD → requirements-review 判 needs-revision（BLOCKER=7
+    / WARNING=10）→ 修复轮全修 7 BLOCKER + 7 WARNING 并新增 BDD-45（CSRF） 成 45 条 → 复审判 approved（BLOCKER=0，WARNING=10
+    其中 6 条为复审新发现）。主 Agent 亲跑 check-gate.py P1 → exit 2。S0 独立复核 P0 的 A1–A13 与 3.3/3.4
+    实测表，更正 P0 三处（require_admin 9 端点非 10；MCP token 转发点 2 处非 1；P0 漏第 4 类凭证 EntryShare——结构上已是
+    Grant）。补齐 P0 三项未测（U1 disable 立即失效 / U8 Key 撤销延迟首获数据 / U11 反向发现：登出与改密后旧 JWT 仍有效，现有系统唯一能使已签发凭证失效的路径是
+    disable）。新入库受 git 跟踪的基线探针 scripts/probe-runtime-baseline.py（48 格状态码矩阵 + A1–A13
+    静态断言；主 Agent 亲跑 exit 0）。 修复轮实测出两个 P0/P1 首轮均未记录的事实：① 设 PEEKVIEW_SERVER__API_KEY
+    时 .well-known/* 在中间件层 即 401；② server.api_key 为空时无凭证 DELETE 任意 entry 返 200 且真删除（allow_local
+    旁路， api/entries.py:477）——后者由主 Agent 独立复现（公开与私有 entry 均中招，同环境 PATCH 正确 404）， 并核实生产配置未设该
+    key 故旁路在生产生效；经裁决不纳入本任务范围（改变既有 local 模式部署语义， 属产品/兼容判断），登记为 §7 Q15 交 S1。
+- phase: P2
+  action: gate-passed
+  ts: '2026-11-29T12:00:00+00:00'
+  note: P2 完成（P2-design.md 定稿 md5 0fbef1cbf7918508518cc4d1fcbfdd84 / 2026 行 / 227160 B，candidate_count=3，
+    15 批 dispatch_plan）。两项独立专家评审全票 approved（plan-eng-review 经 5 轮严格排查收敛全部阻断 B1–B3/X1–X4/Z1–Z4；
+    plan-design-review r2 给出 8/8/8 分通过），由 review 组长汇总生成 P2-review.md（status=approved）。
+    核心锁定：单一来源 <AUTHZ-SPEC> YAML 块 + verify_spec_derived.py 12/12 checks PASS（含 create_app().openapi() 58 端点总账对账）；
+    decide() -> Decision(allow, failed_layer, reason) + layer_status（L3=401 / L2=403 / L4=deny_status[kind]）；
+    Q1–Q16 全部裁决；P1 表四 team 行 write/delete 两格以 [BASELINE_CHANGE] 更正为实测 404；UI 设计锁定路由归属、七态表与 ConfirmDialog Escape。
+    主 Agent 亲跑 check-gate.py P2 → exit 2，RECONCILE 0 mismatches。

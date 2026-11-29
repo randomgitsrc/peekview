@@ -39,7 +39,7 @@
 | TPV0103 | time-format-mainline | ✅已交付（hotfix，流程中止） | PAUSED | 🟠 | TPV0102（推翻其 P0 决策 1.3） | 2026-11-11 | 2026-11-11 |
 | TPV0104 | viewer-correctness-hardening | ✅已完成 | DONE | 🟠 | 无 | 2026-11-24 | 2026-11-26 |
 | TPV0105 | mcp-oauth-remote（PeekView 全项目 OAuth 2.1 身份层） | 🚫已作废（用户决定） | CANCELLED | — | 无 | 2026-11-28 | 2026-11-29 |
-| TPV0107 | unified-auth-mcp-authorization（统一访问认证与 MCP 授权体系建设） | 🔄 进行中 | P1✅ | 🔴 | 无 | 2026-11-29 | 2026-11-29 |
+| TPV0107 | unified-auth-mcp-authorization（统一访问认证与 MCP 授权体系建设） | 🔄 进行中 | P2✅ | 🔴 | 无 | 2026-11-29 | 2026-11-29 |
 
 ### TPV0107: 统一访问认证与 MCP 授权体系建设（⬜ P0 完成，待开工）
 

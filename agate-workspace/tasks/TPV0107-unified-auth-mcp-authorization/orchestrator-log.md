@@ -56,3 +56,99 @@
 - [DECISION] 三项偏离**全部接受**：① W-4 未拆 22a/22b —— 主 Agent 读过改写后的 BDD-22，单出口差分形式（只断言"撤销只能收紧、不能放宽"，`生效=拒绝→撤销=放行` 格数必须为 0）比原拆号方案**更精确**，且避免了预测"其他凭证该不该成功"这一 P1 不该拍板的判断。② W-8 手工写 `suggest_resolved` —— 脚本 `set`/`append` 双拒是工具限制，非绕过。③ BLOCKER-5 手工删 `change_type` —— 已在派发单授权为唯一例外，删后 `check-frontmatter` exit 0。
 - [VERIFY] 新入库 `scripts/probe-runtime-baseline.py`（28.6 KB）由主 Agent **亲自跑通**：`--data-dir .agate-tmp/probe-verify/data` → **exit 0**，产出 48 格矩阵 + JSON。确认其不是纸面声明（BDD-1 的可复跑性成立）。
 - [NEXT] 派发 P1 requirements-review 第 2 轮（复审 45 条 BDD + 7 BLOCKER 修复验证）。
+
+## 2026-11-29 P1 完成提交 / P2 architect 产出与一次关键反证
+
+- [NOTE] P1 已提交 `f7204b18`（14 files, +4507/-17）。提交前 pre-commit 拦了两次，均按提示修根因未绕过：① `P1-requirements.md` 缺 `prod_touched` 字段（非 legacy 任务必填）→ `agate-md-field-set set prod_touched false`；② 三个 `P*-progress*.md` 缺 frontmatter 块 → 补齐 `---` 块后 `check-frontmatter` 全 exit 0。**未用 `--no-verify`**。
+- [NOTE] 探针 `scripts/probe-runtime-baseline.py` 已随 P1 commit 入库，BDD-1 Given 的「受 git 跟踪」前提闭合（复审遗留的 WARNING-新1 已消）。post-commit `check-gate.py P1` 仍 exit 2。
+- [DECISION] 接受复审的 6 条新发现 WARNING 中「探针 4 处 SIM115」不修：`scripts/` 不在 `make lint` 门面（`Makefile:193` 只扫 `peekview/` `tests/`），当前无门禁触发；若未来纳入 lint 面再修。`[SCOPE+]` 未开。
+- [FINDING] P2 architect 产出 `P2-design.md`（869 行 / 93.5 KB）。核心方案 A「压缩式统一」：`classify()` 单点凭证判别 + `decide() = L3∧L2∧L4` 单点裁决 + **authlib rfc6749 核心 + 自写 Starlette 适配层**（装现有 FastAPI app 内）。3 个候选方案，其中 C「Node 侧 AS」是用 **D1 三条明文判据**排除的（非稻草人），且留下可用结论（MCP SDK 的 `client/auth` 已提供 `OAuthClientProvider`，Node 侧只需实现 4 个存储方法）。
+- [FINDING] architect 的 minimal_validation 是**真跑**（9 组，在 `.agate-tmp/p2-arch/`）：authlib 1.9.10 wheel 解包复核（`integrations/` 无 starlette/fastapi；`rfc6749/authorization_server.py` 零 flask/django 命中；纯 venv 无 Flask 下 import 成功）、AS 表 FK 双分支 PRAGMA 实跑（裁决"不建外键"）、Q16 的 admin 短路行为实测（`can_read_entry` 未查 team 关系；HTTP 层 admin 对非自己 team entry 全 200 且 DELETE 真删）。
+- [FINDING] architect 提出两条 `[SCOPE+]`，其中第 1 条自称**阻塞级**：「BDD-2 的 48 格矩阵与 S2 的 L4 统一化冲突」——理由是 `allow_local` 旁路使 delete 列 3 格为 200，统一化后会变 404。
+- [CORRECTION] **主 Agent 反证该 `[SCOPE+]` 前提不成立**，architect 独立复核后撤回并改了 5 处。核心事实：`entry_service.py` 中 `:993 if allow_local: return self.delete_entry_by_api_key(slug)` 是**函数首部早退**，位于三处 L4 检查（`:1009` visibility / `:1015` / `:1017` ownership）**之前** ⇒ 保留早退即行为不变 ⇒ delete 列 3 格**保持 200 不会变 404** ⇒ BDD-2 与 L4 统一化不冲突，**P1 无需改动**（architect 建议的 BDD-2 修法 ①② 均未采纳，`git diff -- P1-requirements.md` 为空）。
+- [CORRECTION] **主 Agent 自身一处方法论错误**（architect 指出并核实）：我最初用 `inspect.getsource(EntryService.delete_entry)` 的 `str.find()` 偏移量（839/1409/1616）当行号报告，那是**函数体相对偏移**不是文件行号（文件仅 1455 行，1616 超界）。正确行号为 `:993` / `:1009` / `:1015` / `:1017`（已 `grep -n` 实测）。结论不受影响，但**引用行号必须用 grep 实测，不能用 getsource 偏移换算**——已记入教训。
+- [DECISION] `[SCOPE+] 2`（BDD-29 的 58+6 行对照表由 P4 随 b2 交付、落 `docs/architecture/authz-model.md`，而非 P8）**采纳**。理由：P3 的 scope 红灯用例需要该表作期望值来源，本 P2 的 Q13 已完成实质推导，P4 只是落成文档形态。
+- [DECISION] Q14 裁决采纳（`EntryShare` 判为 Grant 类 + 显式给 `{"read"}` scope；论证：范围由 `entry_id` 精确表达且 `share_service.py:207-208` 有封闭校验，属"极窄但完整"而非"为空"，不触发 I2）。Q16 裁决采纳（admin = L3 最高位因子，`resource_policy` 对 admin 无特例；`test_share_team.py:74-99` 变红是 BDD-32 的有意行为变更，P4 同批更新 + P7 记 `[DEVIATION]`）。
+- [DECISION] P2 按 C8 映射**并行派发两个评审**：`plan-eng-review`（backend + risk=high 触发）与 `plan-design-review`（frontend 触发），各自产出 `P2-review-eng.md` / `P2-review-design.md`，再由组长汇总唯一 `P2-review.md`。
+- [GATE FAIL] 首次派发评审时 `P2-design.md` **尚未定稿**（architect 仍在写，865→846→869 行、md5 三次变化）。eng-review 主动报告该协作风险（用快照 + 记录 md5，处置正确）。主 Agent 待 architect 定稿（md5 `aacb42be`）后，向两个评审补发「以最终指纹为准复核」的指令，避免"三份文件评审三个版本"。
+- [NEXT] 等两个 P2 评审在**最终版**（md5 `aacb42be…`）上出结论 → 派组长汇总 `P2-review.md` → 跑 `check-gate.py P2` → commit。
+
+## 2026-11-29 P2 两个评审均 rejected / 主 Agent 复核 7 条阻塞全部成立
+
+- [GATE FAIL] `check-gate.py P2` exit 1（`P2-review.md` 不存在）—— 预期，非缺陷。
+- [DECISION] P2 评审结论：`plan-eng-review` **rejected（阻塞 3）**、`plan-design-review` **rejected（阻塞 4）**。**主 Agent 逐条复核 7 条阻塞，全部成立**，未盲信：
+  - **B2（致命，已独立复现）**：设计 §2 Q16:538 的形式化 `UserPermission = user is not None ∧ is_active ∧ is_admin ∨ (anonymous ∧ 允许匿名)` 把 `is_admin` 写成 L3 的**唯一**条件，而 `decide` 是合取 ⇒ **普通已认证用户 L3 恒 False，所有操作被拒**；且匿名分支未绑资源可见性 ⇒ 匿名读私有放行。主 Agent **逐字实现该形式化跑 7 个 P1 硬性场景，只有 2/7 符合**（owner 读自己私有=False、owner 读自己公开=False、无凭证读私有=**True**、普通用户 `/auth/me`=False、普通用户写自己 entry=False；仅"无凭证读公开"与"admin 读任意私有"符合）。这是 P2 最重要的一次拦截——若放过，P4 会照此实现，1223 个既有用例大面积变红。
+  - **B1（已核实）**：`§1.1:80` 写 `scopes 缺失 → False`（I2），`Q4` 写 `ApiKey.scopes NULL = 全权 = 现行为`。存量 `pv_` 加列即 NULL ⇒ 全部失权 ⇒ 违 BDD-38/BDD-11。全文亦未定义 `SESSION_JWT`/`MASTER_KEY` 的 scopes 来源。
+  - **B3（已核实）**：`b5` 的 `tests_filter` 引用 `tests/test_files_api.py`，实测该文件**不存在**（实际是 `test_file_service.py`/`test_entry_file_order.py`）⇒ pytest exit 4，批级门禁必假失败（与 T075「`python` 不存在→exit 127」同类）。
+  - **B-1（技术底已核实）**：`/oauth/authorize` 在 §1.1:118 被当 SPA 路由登记进 `FRONTEND_ROUTES`，在 §2 Q8:370 又被当 AS 端点（创建 pending 行 + 注入 csrf_token）——同一路径两个所有者，"两层如何协作"完全缺失。主 Agent 核实 router 注册在 `main.py:435-444`、SPA catch-all 在 `:563` ⇒ AS 路由在 `:444` 前注册会**优先匹配**，故"永不执行"不准确，但**归属决策缺失**属实。
+  - **B-2（最硬，已实测）**：设计把新 tab 挂既有 `/settings` 并判为"非新路由"故不登记白名单。主 Agent 实测 `GET /settings` + `Accept: application/json` → **`404 {"code":"NOT_FOUND","message":"Entry not found: settings"}`**（`*/*` → 200 HTML 假绿）⇒ BDD-43「两种 Accept 均不被当 entry slug」对已授权应用页**必 FAIL**。
+  - **B-3a（已核实与源码相反）**：设计称「`ConfirmDialog` 打开时按 `Escape` 关闭」，实测 `ConfirmDialog.vue`（134 行）`grep -n "keydown\|Escape"` **零命中**，`@keydown.escape` 只在 `LoginDialog.vue:10`。另有交互维度 3/10：确认页 7 个必要状态只写了 1 个。
+  - **B-3b（已核实）**：BDD-44 要求「Given seed → 页面有内容」，但"第一个 OAuth client 从哪来"全仓零定义（`client_registration` 默认 `disabled`），文档作者只能自造 SQL。
+- [DECISION] 两个评审**确认通过、不得推翻**的部分已写入 r2 派发单「不得推翻 10 条」：`decide()` 唯一出口 + 13 处落点（eng-review 逐行核实命中）／admin 定位**方向**正确（只修形式化）／Q14 裁决（`share_service.py:207-208` 的 `entry_id` 封闭校验已核实）／authlib + 自写 Starlette 适配（两位评审独立复核 165/122/57 行数与 0 次 flask/django 命中）／Q2 有状态无缓存（1.51/1.53ms 量化）／D4 真从表推出（实测 openapi=58，8 组加总=58）／候选 B 是真方案、C 的排除成立（SDK 1.29.0 确有 `mcpAuthRouter` + `router.js:97/99` 内置 `.well-known`，但只能 Node 内生效）／`[SCOPE+]` 已撤回的正确结论／D1-D4-8.3 未推翻／UI 布局与视觉维度（6/5 分，骨架正确）。
+- [NOTE] **Q1–Q16 两个评审均确认 16/16 全部有可执行裁决**，无一条留"待定"；Q14 与 Q16 两个已知冲突点都被正面处理（Q16 方向对、形式化错 → 即 B2）。
+- [NEXT] 派 P2 architect 修复轮（`P2-dispatch-context-architect-r2.md`，卡片已注入），修 7 阻塞 + N1/N4。
+
+## 2026-11-29 P2 修复轮 / architect 两次自查发现 / P1 基线变更
+
+- [FINDING] P2 修复轮产出（869→1474 行 / 93.5→183 KB）。7 条阻塞全修，另处置 4 非阻塞 + 11 WARNING（无沉默跳过）。
+- [FINDING] **architect 自查出比 B2 更隐蔽的缺陷（两次）**，均属自主发现而非评审指出，质量值得记：
+  1. **L4 必须按 action 分档**：原 `ResourcePolicy` 无 `action` 参数 ⇒ 会把"team 成员可读"错算成"成员可写/可删"。主 Agent 独立复现：team entry 对非 owner 成员 **read 200 / download 200 / write 404 / delete 404**；非 owner 对他人公开 entry **read 200 / download 200 / write 404** ⇒「可见性谓词不授予处置权」是全仓统一原则，team 不是例外。已改为 `resource_policy(resource, authority, action, credential)` + 5×5 分档矩阵 + 7 行实测依据 + §6 第 12b 条三条红灯守护。
+  2. **P1 表四 team 行 delete 格也错**：architect 指出我改 write 格时漏了 delete 格。第一轮 architect 指出 write 格错误；我改 write 但**当轮自己的实测输出里明明有 `DELETE -> 404` 却漏改 delete 格**。第二轮 architect 用「aaa 删 d1 → 404，事后 owner 复读 d1 → 200（entry 仍在 ⇒ 授权拒绝）」+「owner 删 d2 → 200（功能正常）」的对照证据再次指出。**已补齐**并在 `[BASELINE_CHANGE]` 节如实记录自我更正。
+- [CORRECTION] **主 Agent 自身失误两次，均由 subagent 指出**：① 用 `inspect.getsource` 的**偏移量**当文件行号（839/1409/1616，而文件仅 1455 行），architect 指出后改用 `grep -n` 实测（正确为 `:993` / `:1009` / `:1015` / `:1017`）；② 修 P1 表四时漏改 delete 格。**共性根因：把"已验证的结论"转抄进另一个载体时，未逐项对照原始实测数据**。已写入 retrospective 素材。
+- [DECISION] **P1 基线变更（主 Agent 亲自执行，带 `[BASELINE_CHANGE]`）**：表四 team 行「有效 JWT(A)」的 **write 与 delete 两格 200 → 404**。三条依据：① 可见性不授予处置权是全仓统一原则（非 owner 写他人公开 entry 也是 404，已实测）②「团队可见 = 只读」是当前实现真实语义，改团队协作语义属产品决策不在 W1–W6 内 ③ 改基线是"把基线写对"，不改变任何运行时行为。**BDD-2 的 Given/When/Then 语义一字未改**，BDD 总数仍 **45**；`check-frontmatter` exit 0、`check-gate P1` 仍 exit 2。
+- [DECISION] **两条 `[SCOPE+]` 采纳**：
+  - **§7.4**：新增 3 个 OAuth client 管理端点（`require_admin`）+ `create_entry` slug 保留字守卫。依据：`seed-debug.py` 实测是**纯 HTTP 脚本**（`requests.*`，无 DB 直连）⇒ 无 DCR 时无任何途径产生第一个 client ⇒ BDD-44 不可执行；`entry_service.py:232` 实测无保留字校验且测试/e2e 中保留字 slug 零命中 ⇒ 守卫回归面为零。附 5 条约束，其中 **C4 要求守卫从 `FRONTEND_ROUTES` 派生而非硬编码第二份列表**（根因：B-1/B-2 正是"同一信息两处副本"）。**不新增 BDD 编号**（BDD-44 + BDD-25 已覆盖）。
+  - **§7.2**：BDD-29 的 58+6 行对照表由 P4 随 b2 交付（落 `docs/architecture/authz-model.md`），不推迟到 P8。
+- [DECISION] `dispatch_plan` 从 14 批增至 **15 批**（新增 `b12b-revocation-metrics`，complexity low，`parallel_limit: 15`），全部 `output` ≤3 文件。理由：BDD-21 的「测量方法 + 实测值」有独立交付物 `scripts/measure-revocation-latency.py`，单独成批比塞进 b14 清晰。
+- [NOTE] architect 在场景数上如实交代：从 21 → 24，主动坦白 S2/S14 是低区分度场景，口径为「24 场景 / 判据性 22 / 净新增 20」。主 Agent 独立验证 14 个全绿。
+- [GATE] 当前 gate 状态：`check-gate P1` **exit 2**、`check-gate P2`（副本放 approved 假 review）**exit 2**、`check-frontmatter P2` exit 0、P2 指纹 md5 `f68a7b42`。
+- [NEXT] 派 P2 plan-eng-review **复审**（`P2-dispatch-context-plan-eng-review-r2.md`）。特别交办：**核对我改过的 P1 表四 48 格是否还有漏改**——不许默认主 Agent 的基线改动完整正确。
+
+## 2026-11-29 P2 复审判 rejected（新增 4 阻塞）/ 主 Agent 逐条复现
+
+- [GATE FAIL] `check-gate P2` 仍未通过（`P2-review-eng.md` = rejected）——符合预期，继续修复。
+- [FINDING] **复审的核心价值得到验证**：它没有放水，而是发现修复轮引入了**同型新缺陷**。主 Agent **逐条独立复现 4 条阻塞，全部成立**：
+  - **X1（最严重，方法论级）**：`USER_ACTIONS = {read, write, share, delete, account}`（设计 :629）与 `ANONYMOUS_ACTIONS = {read}`（:630）**都漏了 `download`**。主 Agent 严格按设计原文实现后，download 在 4 个表四格上**全部相悖**（公开/有效JWT、公开/无凭证、私有/有效JWT、team/有效JWT 全为 实现=False 但表四=True）。**根因：architect 的验收脚本与设计文档不是同一份形式化**——它把 L4 按 action 分档修对了，但两个常量集合漏了 download，而脚本 24/24 全绿只证明"脚本自洽"，不证明"文档正确"。这也暴露**主 Agent 此前验证 14 个场景时同样漏了 download**。
+  - **X2（会打红 13+ 既有用例）**：设计写 `resource.status ∈ {archived, expired} ⇒ False`。但 ① `EntryStatus`（`models.py:31-36`）只有 `ACTIVE`/`ARCHIVED`/`PUBLISHED`，**无 `expired` 成员**，`expires_at` 过期在 read 路径也不生效 —— 设计写了一个不存在的枚举值；② archived **不该一律拒**：实测 `entry_service.py:419-430` 的规则是「状态 + 星标」（owner/admin/星标用户可读 200，匿名对 ownerless archived 404），既有测试 `test_entry_lifecycle.py:634/680`、`test_star_visibility.py:199`、`test_team_visibility.py:258` 都断言 200。照设计实现会打红这些用例。
+  - **X3**：`Team` 模型**无 `team_id` 字段**（只有 `slug`/`owner_id`），若当 resource 传入会落进 `(scope=ALL ∧ team_id IS NULL)` 分支 ⇒ **admin 凭空获得改/删他人 team 的能力**；而实测 `team_service.py:217-219` 的 `_assert_owner` **不看 `is_admin`**，admin 对他人 team 也是 404。另缺 `403 vs 404` 状态码映射（ApiKey 现状 403、entry/team 是 404）。
+  - **X4**：`grep -c "resource is None"` = **0**，而设计 :555 要求 `create_entry` 需 `write` scope ⇒ I1/I2 在新建路径失效。
+- [NOTE] 复审者对 P1 表四 48 格的核对结论：**逐格比对不一致 0 格**，`(team, 有效 JWT(A))` 4 值 = 200/404/200/404 与实测一致 ⇒ **我第一轮漏改 delete 格的缺陷已闭合**，其他行无类似漏改。并确认该 `[BASELINE_CHANGE]` **恰当**（BDD-2 的 G/W/T 一字未改、BDD 仍 45、"可见性不授予处置权"独立实测成立、不存在"应改代码而非改基线"的理由）。
+- [NOTE] 复审者判定两条 `[SCOPE+]` **均不属范围膨胀**：§7.4（3 admin 端点）落在 P0 的 **W3「Client 注册与发现策略/管理员配置」** 与 **W2「API 权限判断」**，C1–C5 是收紧而非扩大；§7.2 只是交付阶段归属调整。
+- [DECISION] 给 architect 的第三轮派发单加入一条**方法论硬要求**：**验收脚本必须机械地从设计文档派生**（解析文档提取常量集合后再跑），而不是各自手写一份。这是 X1 的根因，不解决它下次还会漂移。要求 architect 报告所用机制及其防漂移原理。
+- [NEXT] 派 P2 architect 第三轮修复（`P2-dispatch-context-architect-r3.md`，卡片已注入），修 X1–X4 + N5–N9。
+
+## 2026-11-29 P2 r3 修复完成 / 主 Agent 独立验证 10/10 PASS / 并行派双复审
+
+- [FINDING] P2 architect r3 完成并定稿：`P2-design.md` = 1947 行 / 215896 B / md5 `24d62c969e23f9a713aacf75c6ad9b46`。引入单一来源 `<AUTHZ-SPEC>` YAML 块（`:615-746`），将 `USER_ACTIONS` / `ANONYMOUS_ACTIONS` 改为派生，消除文档与脚本各自维护两份形式化的根因；修复 X1–X4 + N5–N9，并额外发现并补齐 `team_owner` 谓词、匿名 `Container.public_container` 谓词及 R11（`?share=` 对 admin 由 200→404）。
+- [VERIFY] 主 Agent 亲自运行 `.agate-tmp/p2-arch-r3/verify_spec_derived.py` → **10/10 checks PASS**（`CHECK-4b` 48 格逐格比对差异 0 格；`CHECK-9` read≡download 12 行 0 差异；`CHECK-7` 无 expired 状态）；`check-frontmatter.py` exit 0；副本放 approved 假 review 跑 `check-gate.py P2` → **exit 2**（RECONCILE 0 mismatches）；`check-gate.py P1` 仍 **exit 2**。
+- [NOTE] 核查既有评审文件状态：`P2-review-eng.md` 停在 `f68a7b42` rejected，`P2-review-design.md` 停在 `aacb42be` rejected（r2 UI 阻塞项 B-1/B-2/B-3a/B-3b 尚未经过 design-review 复审）。
+- [NEXT] 并行派发 `p2-eng-review-r3`（`P2-dispatch-context-plan-eng-review-r3.md`）与 `p2-design-review-r2`（`P2-dispatch-context-plan-design-review-r2.md`）在最终指纹 `24d62c96…` 上复审。待双审通过后派组长汇总 `P2-review.md`。
+
+## 2026-11-29 P2 双复审结果：design-review approved / eng-review r3 rejected（Z1–Z3）
+
+- [DECISION] **`plan-design-review` r2 给出 `approved`**（阻塞 0，布局 8 / 交互 8 / 视觉 8；B-1/B-2/B-3a/B-3b 全部解决，11 条 WARNING 8 全解 + 3 极小残留不阻塞）。
+- [FINDING] **`plan-eng-review` r3 给出 `rejected`**（阻塞 3 条 Z1–Z3 + 非阻塞 N10/N6b）。主 Agent 独立核实 Z1（`<AUTHZ-SPEC>:738` 确有 `DELETE /api/v1/apikeys/{id}` 误赋 `scope: delete` 且 16 个禁止端点缺 `OAUTH_ACCESS_TOKEN` 拒止）、Z2（`deny_status[Container]=422` 与 `decide()` 只返 bool 冲突会把 L3 401 / L2 403 打成 422）、Z3（`<AUTHZ-SPEC>:723` 含虚构路径 `/api/v1/files/{id}/content` 且漏 `api/files.py` 3 个真实路径），**全部成立**。
+- [NEXT] 派 `p2-architect-r4`（`P2-dispatch-context-architect-r4.md`）定点修 Z1/Z2/Z3 + N10/N6b，**严禁修改 `## UI 设计` 节**，并在 `verify_spec_derived.py` 增加 CHECK-10 对照 `create_app().openapi()` 58 端点全账对账。
+
+## 2026-11-29 P2 r4 定点修复完成 / UI 零变动 / CHECK-10 11/11 PASS / 派 r4 复审
+
+- [VERIFY] `p2-architect-r4` 产出 `P2-design.md`（md5 `497a13372e84bff08ee04624f02e434b` / 2023 行 / 225872 B）。主 Agent 独立实测：① `## UI 设计` 节 md5 仍为 `d9f278564ae9ec9609fd60c48e3b9a8f`（与 r3 逐字节一致）；② `verify_spec_derived.py` **11/11 checks PASS**（CHECK-10：`openapi=58 ops`，`SPEC=27+2+15+14=58`，0 hallucinated，0 missing，Z1 `scope: forbidden` 校验通过）；③ 假 approved review 副本 `check-gate.py P2` **exit 2**。
+- [NEXT] 派发 `p2-eng-review-r4`（`P2-dispatch-context-plan-eng-review-r4.md`）验证 Z1/Z2/Z3/N10/N6b；同时通知 `p2-design-review-r2` 确认 `497a1337…` 下 UI 节零变动并更新 `P2-review-design.md` 的 `reviewed_md5`。
+
+## 2026-11-29 P2 eng-review r4 闭合 Z1–Z3 / 发现唯一新阻塞 Z4（self_owned 缺 team_id is None）
+
+- [DECISION] `p2-design-review-r2` 核验 `497a1337…` UI 节零变动并同步 `reviewed_md5`（保持 `status: approved`）。
+- [FINDING] `p2-eng-review-r4` 确认 **Z1 / Z2 / Z3 / N10 / N6b 全部修好**、`CHECK-10` 无作弊且 `14 public + 2 account` 归组无遗漏；但衍生发现 **1 项唯一新阻塞 Z4**：`<AUTHZ-SPEC>:648` 的 `self_owned` 谓词缺少 `and resource.team_id is None`，且 `§2.16.6:1002` 未禁止未知 `team_id` 折叠为 `None`，导致登录非成员/admin 传他人 `team_id` 或未知 `team_id` 调 `POST /api/v1/entries` 会在 L4 被 `self_owned` 放行 201（打红 `test_team_validation.py:83-99`）。
+- [NEXT] 直接发消息给 `p2-architect-r4` 定点修 Z4（不改 UI 节）并在 `verify_spec_derived.py` 新增 `CHECK-11`（`Container` 4 场景 L4 求值），随后复审闭合。
+
+## 2026-11-29 P2 Z4 定点修复完成 / CHECK-11 12/12 PASS / 派最后指纹同步复核
+
+- [VERIFY] `p2-architect-r4` 修复 Z4 完成，`P2-design.md` = `0fbef1cbf7918508518cc4d1fcbfdd84` / 2026 行 / 227160 B。主 Agent 独立验证：① `## UI 设计` 节 md5 仍 `d9f278564ae9ec9609fd60c48e3b9a8f`（逐字节零变动）；② `self_owned` 已含 `and resource.team_id is None`；③ `verify_spec_derived.py` **12/12 checks PASS**（CHECK-11 验证 `Container` 6 场景全符合）。
+- [NEXT] 同步通知 `p2-eng-review-r4`（核查 Z4 + CHECK-11）与 `p2-design-review-r2`（同步指纹至 `0fbef1cb…`）。双审 `approved` 后派组长汇总 `P2-review.md`。
+
+## 2026-11-29 P2 双评审全票 approved / 组长汇总 P2-review.md / gate exit 2
+
+- [DECISION] `p2-eng-review-r4` 确认 Z4 + `CHECK-11` 闭合，`P2-review-eng.md`（终审轮 r5）`status: approved`（阻塞 0）；`p2-design-review-r2` 核验 UI 节零变动后同步 `reviewed_md5: 0fbef1cbf7918508518cc4d1fcbfdd84`（`status: approved`，8/8/8 分）。
+- [DECISION] 派组长 `p2-review-lead` 汇总两份分评审产出唯一门槛文件 `P2-review.md`（`status: approved`、`agent: review`、交接 8 项 P3 测试缺口与非阻塞提醒）。
+- [VERIFY] 主 Agent 亲跑：`check-gate.py P2` **exit 2**（RECONCILE 0 mismatches）；全 P2 `*.md` 跑 `agate-frontmatter-check.py` 全部通过（为 4 个旧版 progress 文件补齐了标准 frontmatter 块）。
+- [NEXT] `git add` + `git commit` P2 阶段产出（含 P1 `[BASELINE_CHANGE]`），随后运行 `agate-capture-env-baseline.py` 进入 P3 TDD 测试设计。

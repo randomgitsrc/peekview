@@ -154,10 +154,27 @@ prod_touched: false
 | | 有效 JWT（A） | 200 | 200 | 200 | 200 |
 | | 过期 JWT | 404 | 404 | 404 | **200 ※** |
 | | 错签名 JWT | 404 | 404 | 404 | **200 ※** |
-| **team**（owner=B，A 为成员） | 无凭证 | 404 | 404 | 404 | **200 ※** |
-| | 有效 JWT（A） | 200 | 200 | 200 | 200 |
+| **team**（owner=B，A 为非 owner 成员） | 无凭证 | 404 | 404 | 404 | **200 ※** |
+| | 有效 JWT（A） | 200 | **404 〔BASELINE_CHANGE〕** | 200 | **404 〔BASELINE_CHANGE〕** |
 | | 过期 JWT | 404 | 404 | 404 | **200 ※** |
 | | 错签名 JWT | 404 | 404 | 404 | **200 ※** |
+
+> **[BASELINE_CHANGE: 2026-11-29，主 Agent 批准] team × 有效 JWT(A) × write：200 → 404；× delete：200 → 404**
+>
+> P2 阶段 architect 在复核 L4 形态时发现本行两格与实测不符，主 Agent **亲自隔离实跑独立确认**（两轮，第二轮专为 delete 格）：B 建 team、A 为非 owner 成员（DB 核实 `entries.owner_id=B`、`team_members` 含 A）、B 建 team entry，A 用有效 JWT 访问同一 entry 的四条路径，实测 **READ 200 / DOWNLOAD 200 / WRITE 404 / DELETE 404**。
+>
+> **delete 格的 404 已排除 `allow_local` 旁路干扰**：该旁路条件是 `current_user is None`（未解析出用户），而本格用的是**有效 JWT**，是已认证用户 ⇒ 不走旁路 ⇒ **纯 L4 授权判定**，不受下方 ※ 注覆盖。即：delete 列中「无凭证 / 过期 / 错签名」三行的 200 是旁路（按 ※ 注解释），而「有效 JWT」行的 404 是真实授权结论。
+>
+> **为何改期望值而非改代码**（三条依据，非"迁就现状"）：
+> 1. **可见性谓词不授予处置权**是全仓既有统一原则，不止 team 一例：同一实测中，非 owner 对**他人公开 entry** 的 write/delete 也是 **404**（READ/DOWNLOAD 200）。若把 team 成员写/删改成 200，将使 team 成为唯一"可见即可改"的例外。
+> 2. **语义自洽**：「团队可见 = 只读」是当前实现的真实语义；本任务目标是**统一并显式化**判定关系，不是改变团队协作语义（后者属产品决策，不在 P0 §5.1 的 W1–W6 范围内）。
+> 3. **不构成对既有行为的放宽**：改期望值是把基线写对，不改变任何运行时行为。
+>
+> **对 BDD 的影响**：BDD-2 的 Given/When/Then **语义未变**（仍是"每格与表四逐格一致，差异 0 格"），仅基准表中该行的两格数值被更正。BDD-2 的「必含子判据」三条（无凭证读公开 200 / 读私有 404 / 读 team 404）不受影响。
+>
+> **一处自我更正记录**：第一轮修正时 main Agent 只改了 write 格、漏了 delete 格——尽管**当轮自己的实测输出里已写明 `DELETE -> 404`**。该遗漏由 P2 architect 在定稿复核中指出（并给出"owner 事后复读 200 证明 entry 仍在"的排除性证据）。教训：把实测结论转抄进基线表时，必须**逐格对照实测输出核对**，不能只改"最先想到的那一格"。
+>
+> **写入方式说明**：本条属 P1 基线变更，按 P1 卡「P1 基线保护」须经主 Agent 显式批准并标注——已批准，标注如上。
 
 **※ 关于 delete 列的 200（必须按旁路解释，不得当作权限判定结果）**：`server.api_key` 为空时，`api/entries.py:477` 计算 `allow_local = no_server_auth and current_user is None`，`delete` 路由因此对**任何**未解析出用户的请求走 `allow_local` 分支（`entry_service.delete_entry` 首行 `if allow_local: return self.delete_entry_by_api_key(slug)`，**完全跳过 owner 检查**）。实测确认：无凭证 / 过期 JWT / 错签名 JWT 三种情况下 `DELETE /api/v1/entries/{slug}` 均返回 **200，且资源真的被删除**（owner 随后重读得 404）。
 
