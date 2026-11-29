@@ -152,3 +152,17 @@
 - [DECISION] 派组长 `p2-review-lead` 汇总两份分评审产出唯一门槛文件 `P2-review.md`（`status: approved`、`agent: review`、交接 8 项 P3 测试缺口与非阻塞提醒）。
 - [VERIFY] 主 Agent 亲跑：`check-gate.py P2` **exit 2**（RECONCILE 0 mismatches）；全 P2 `*.md` 跑 `agate-frontmatter-check.py` 全部通过（为 4 个旧版 progress 文件补齐了标准 frontmatter 块）。
 - [NEXT] `git add` + `git commit` P2 阶段产出（含 P1 `[BASELINE_CHANGE]`），随后运行 `agate-capture-env-baseline.py` 进入 P3 TDD 测试设计。
+
+## 2026-11-29 P2 已提交（7beafdc3） / 进入 P3（3 包并行 TDD 红灯）
+
+- [NOTE] P2 提交 `7beafdc3`（26 files, +8709/-18），先按 pre-commit 提示为 `P2-design.md` 写入 `prod_touched: false` 后顺利过 gate（`check-gate P2` exit 2）。
+- [NOTE] P3 step 0 已跑 `agate-capture-env-baseline.py`（exit 0，因 `make test-quick` 无 formatter 自动跳过基线文件写入，符合预期）。
+- [DECISION] **先证后说排查 `check-tdd-red.py` 关键坑**：源码 L125 在无 `P3_formatter` 时对 `raw_output` 匹配 `Traceback|SyntaxError|ImportError|ModuleNotFoundError` 会判为 **A-class error（exit 1 阻塞）**。因此派发要求后端新测试**禁止在顶层直接 `import` 待建模块**，必须在测试函数内用 `importlib.util.find_spec(...)` 先断言存在性（触发纯 `AssertionError`），确保 100% classic red-light（`exit 0`）。
+- [DECISION] 按 `P3-tdd.md`「按包拆分并行」规则，将 P3 拆为 3 个互不干扰包路径并并行派发：`p3-test-backend`（`backend/tests/test_tpv0107_*.py` 8 文件）、`p3-test-frontend`（Vitest 3 新文件 + `e2e/tpv0107-auth-oauth.spec.ts`）、`p3-test-mcp`（`packages/mcp-server/tests/tpv0107_oauth.test.ts`）。三路完成后再汇总唯一 `P3-test-cases.md`（覆盖 BDD-1..45 + P2-review 8 项交接清单）。
+- [NEXT] 并行派发 `p3-test-backend`、`p3-test-frontend`、`p3-test-mcp`。
+
+## 2026-11-29 P3 三端 TDD 红灯完成 / 汇总 P3-test-cases.md / gate & tdd-red 全过
+
+- [VERIFY] 三包并行 TDD 红灯产出完成，并派 `p3-test-lead` 汇总生成唯一 `P3-test-cases.md`（BDD-1..45 100% 覆盖，P2-review.md §4 8 项交接要点全落实；BDD-1 映射至既有 `scripts/probe-runtime-baseline.py`）。
+- [VERIFY] 主 Agent 独立运行全部门禁：① 后端 8 文件 55/55 failed（0 collection error / 0 `ModuleNotFoundError` / 0 `Traceback`）；② 前端 Vitest 3 新文件 19/19 failed（既有 `ConfirmDialog.spec.ts` 14 passed），E2E `tpv0107-auth-oauth.spec.ts` 列出 16 tests；③ MCP `tpv0107_oauth.test.ts` 16/16 failed；④ `check-tdd-red.py` **exit 0**；⑤ `check-platform-assumptions.py` **0 命中（exit 0）**；⑥ `check-gate.py P3` **exit 2**；⑦ 全部 `P3-*.md` frontmatter 校验通过。
+- [NEXT] commit P3 后进入 P4（按 `dispatch_plan` 15 批的依赖链推进实现：先跑 `agate-capture-env-baseline.py`，然后串行/安全并行窗口推进 `b9`、`b1 → b2 → b3 → {b4, b5, b6, b11} → b7 → b8 → b10 → {b12, b13} → b14` + `b12b`）。
