@@ -627,3 +627,93 @@ created_at: 2026-11-26
 ```
 
 > **登记理由（主 Agent，2026-11-26）**：命中登记判据 2（"范围外但确有缺陷"）。TPV0104 的 P4 在核实评审 M2 时发现，P7 consistency-reviewer 独立复现并补出**渲染污染**这一 P4 未记录的后果。不修不影响 TPV0104 的 54 条 BDD（记账层自洽），但属存储层真实缺陷且后果含语义错误渲染，故登记而非放任。修复需改 entry 写入命名策略，超出 TPV0104 的 P1 范围。
+
+---
+
+## DEBT0023
+
+id: DEBT0023
+category: technical
+title: `allow_local` 旁路使 `decide()` 并非 delete 路径的唯一出口——无凭证可删任意 entry
+status: open
+priority: high
+task_id: TPV0107
+evidence:
+  - path: backend/peekview/services/entry_service.py
+    note: "`delete_entry` 的 `if allow_local: ... return` 早退发生在三处 L4 `decide()` 检查之前，而 `allow_local = no_server_auth and current_user is None`（`api/entries.py`）⇒ 未配置 `server.api_key` 的实例上，匿名 `DELETE /api/v1/entries/{slug}` 返 200 且真删除"
+  - path: docs/architecture/authz-model.md
+    note: "P1 §7 Q15 已裁决不纳入 TPV0107 范围（改变既有 local 模式部署语义，属产品决策）；但该旁路直接冲击本任务「`decide()` 是唯一 L4 出口」的验收声明"
+recommendation: 由产品侧决定 local 模式的删除语义（是否要求凭证）；若保留旁路，应在 `authz-model.md` 显式标注 delete 路径的例外，并让 P6 类「唯一出口」断言收窄表述
+
+## DEBT0024
+
+id: DEBT0024
+category: technical
+title: `add_dirs` 的根目录本身不做 allowlist 校验——越界目录被接受为合法输入（零内容泄漏）
+status: open
+priority: low
+task_id: TPV0107
+evidence:
+  - path: backend/peekview/services/file_service.py
+    note: "`scan_directory` 先 `Path(dir_path).resolve()` 解引用根目录（symlink 被静默跟随），只对遍历到的**叶子文件**调 `validate_local_path`；`add_dirs=[{path:'/etc'}]` 返回 201 空 entry 而非 403"
+  - path: backend/peekview/services/file_service.py
+    note: "与同项目 `local_path` 的 403 语义不一致；且依赖 `pathlib.rglob` 的符号链接策略这一未声明行为兜底"
+recommendation: 在 `scan_directory` 入口对 `dir_path` 做与 `local_path` 同款的 allowlist + symlink 检查；补红灯（越界目录 → 403）
+
+## DEBT0025
+
+id: DEBT0025
+category: technical
+title: 已归档 entry 的既有 share 链接仍返回正文
+status: open
+priority: medium
+task_id: TPV0107
+evidence:
+  - path: backend/peekview/services/entry_service.py
+    note: "`get_entry_with_share` 未检查 `EntryStatus` 与 `archived_at`；实测 v0.28.0 与 HEAD 行为相同（`/raw` 200 含正文）⇒ 既有缺陷，非本次引入"
+  - path: backend/peekview/api/files.py
+    note: "`_share_resource_for_grant` 硬编码 `status='active'`，使 L4 档位对该场景不生效（与上一条同源，共用一处修法）"
+recommendation: 在 `Resource.for_entry` 统一按 entry 实际状态构造，并对已归档 entry 的 share 访问返回 404/410；需一并评估「归档是否应吊销既有 share」
+
+## DEBT0026
+
+id: DEBT0026
+category: technical
+title: AS 签名密钥默认回落会话 JWT 密钥（一次磁盘泄露同时影响 OAuth 与会话两面）
+status: open
+priority: low
+task_id: TPV0107
+evidence:
+  - path: backend/peekview/oauth/store.py
+    note: "`signing_secret` 为空时回落 `auth.secret_key` / `~/.peekview/.secret_key`；伪造 `at_` 被库状态四层挡住，但伪造 session JWT 不受影响 ⇒ 风险集中在会话侧"
+  - path: docs/process/oauth-deployment.md
+    note: "已在 §1.2 文档化并给出隔离建议（设 `PEEKVIEW_OAUTH__SIGNING_SECRET`），属可接受的纵深防御改进项"
+recommendation: 生产部署默认生成独立 OAuth 密钥（首次启动时），并在 docs 中提升为「推荐」而非「可选」
+
+## DEBT0027
+
+id: DEBT0027
+category: process
+title: `make verify-wheel` 是假绿——只验 static 不验 wheel 与源码同源
+status: open
+priority: low
+task_id: TPV0107
+evidence:
+  - path: Makefile
+    note: "TPV0107 P8 实测：该 target exit 0，但当时 wheel 构建于 2026-11-26（早于任务立项 11-29），zip 内不含本任务新增的 `oauth/store.py` 与 `security/access_decision.py` ⇒ 校验通过与否和源码是否入库无关"
+recommendation: 让该 target 先重建 wheel（或比对 wheel 内文件清单与 `backend/peekview/**/*.py` 的差集）
+
+## DEBT0028
+
+id: DEBT0028
+category: process
+title: `check-changelog.py` 的 task_id 正则只认 ASCII 边界，而本仓 CHANGELOG 体例用全角括号 ⇒ 该判据对本仓任务恒红
+status: open
+priority: medium
+task_id: TPV0107
+evidence:
+  - path: CHANGELOG.md
+    note: "本仓体例为 `（TPV0104）` 全角收尾，`[0.28.0]` 段出现 18 次；`check-changelog.py TPV0107` 因此 exit 1"
+  - path: .git/hooks/pre-commit
+    note: "pre-commit 侧只把该失败降级为 WARNING ⇒ 判据长期失效但仍显示「有检查」"
+recommendation: 正则同时接受全角/半角边界，或统一仓内体例；此为 agate 工具侧问题，可上报
