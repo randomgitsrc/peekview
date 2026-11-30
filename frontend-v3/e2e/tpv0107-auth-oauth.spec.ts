@@ -43,6 +43,18 @@ const cleanupQueue: CleanupQueue = {
   slugs: [],
 }
 
+/** Clear the module-scoped cleanup queue without rebinding it. */
+function resetCleanupQueue(): void {
+  cleanupQueue.clientIds.length = 0
+  cleanupQueue.grantIds.length = 0
+  cleanupQueue.slugs.length = 0
+}
+
+/** Unique per test invocation (parallel projects can share the same millisecond). */
+function uniqueSuffix(): string {
+  return `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+}
+
 function makePkcePair(): { verifier: string; challenge: string } {
   const verifier = crypto.randomBytes(32).toString('base64url')
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url')
@@ -128,7 +140,9 @@ async function listGrantsViaApi(token: string): Promise<Array<{ grant_id: string
     })
     expect(res.status()).toBe(200)
     const body = await res.json()
-    return Array.isArray(body) ? body : (body.grants ?? [])
+    // The API responds `{ items: [...] }` (see docs/architecture/authz-model.md);
+    // `grants` is tolerated for older shapes.
+    return Array.isArray(body) ? body : (body.items ?? body.grants ?? [])
   } finally {
     await ctx.dispose()
   }
@@ -230,6 +244,11 @@ test.beforeAll(async ({ request }) => {
 
 test.beforeEach(async ({ context }) => {
   await context.clearCookies()
+  // The queue is module-scoped, and the two Playwright projects (chromium /
+  // Mobile Chrome) run in the same worker sequentially. Without resetting it,
+  // a sibling project's afterEach would revoke clients that this test created
+  // but has not finished using (observed as grants revoked ~0.3s after creation).
+  resetCleanupQueue()
 })
 
 test.afterEach(async () => {
@@ -244,8 +263,8 @@ test.describe('TPV0107 desktop 1280x800', () => {
 
   test('test_bdd_40_authorized_apps_list_and_revoke', async ({ page, request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid1 = `e2e-app-1-${Date.now()}`
-    const cid2 = `e2e-app-2-${Date.now()}`
+    const cid1 = `e2e-app-1-${uniqueSuffix()}`
+    const cid2 = `e2e-app-2-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid1, 'E2E App One')
     await createEphemeralClient(adminToken, cid2, 'E2E App Two')
 
@@ -304,7 +323,7 @@ test.describe('TPV0107 desktop 1280x800', () => {
 
   test('test_bdd_41_desktop_authorized_apps_reachable_and_no_overflow', async ({ page, request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid = `e2e-desk-41-${Date.now()}`
+    const cid = `e2e-desk-41-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid, 'Desktop Viewport App')
 
     await loginBrowserAsAlice(page)
@@ -345,7 +364,7 @@ test.describe('TPV0107 desktop 1280x800', () => {
 
   test('test_bdd_42_consent_deny_creates_no_grant_then_approve_creates_grant_and_visual_contract', async ({ page, request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid = `e2e-consent-42-${Date.now()}`
+    const cid = `e2e-consent-42-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid, 'Consent Test App')
 
     await loginBrowserAsAlice(page)
@@ -404,7 +423,7 @@ test.describe('TPV0107 desktop 1280x800', () => {
 
   test('test_bdd_42_consent_seven_states_observable_via_data_consent_state', async ({ page, request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid = `e2e-states-${Date.now()}`
+    const cid = `e2e-states-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid, 'States Test App')
 
     const root = page.locator('[data-testid="oauth-consent-page"]')
@@ -514,7 +533,9 @@ test.describe('TPV0107 desktop 1280x800', () => {
     })
     expect(clientsRes.status()).toBe(200)
     const clientsBody = await clientsRes.json()
-    const clients: Array<{ client_id: string }> = Array.isArray(clientsBody) ? clientsBody : (clientsBody.clients ?? [])
+    const clients: Array<{ client_id: string }> = Array.isArray(clientsBody)
+      ? clientsBody
+      : (clientsBody.items ?? clientsBody.clients ?? [])
     expect(clients.some((c) => c.client_id === 'mcp'), 'make debug-seed 应已预置 client_id="mcp"').toBe(true)
 
     await loginBrowserAsAlice(page)
@@ -534,7 +555,7 @@ test.describe('TPV0107 desktop 1280x800', () => {
 
   test('test_bdd_45_consent_rejects_missing_csrf_and_cross_origin_without_grant', async ({ request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid = `e2e-csrf-45-${Date.now()}`
+    const cid = `e2e-csrf-45-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid, 'CSRF Test App')
 
     // 使用独立 request context 登录 alice（持有真实 peekview_token Cookie）
@@ -613,7 +634,7 @@ test.describe('TPV0107 mobile 390x844', () => {
 
   test('test_bdd_41_mobile_authorized_apps_reachable_touch_44px_and_revoke', async ({ page, request }) => {
     const adminToken = await loginApiAsAlice(request)
-    const cid = `e2e-mob-41-${Date.now()}`
+    const cid = `e2e-mob-41-${uniqueSuffix()}`
     await createEphemeralClient(adminToken, cid, 'Mobile Viewport App')
 
     await loginBrowserAsAlice(page)
