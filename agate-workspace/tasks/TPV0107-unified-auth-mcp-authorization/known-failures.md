@@ -20,10 +20,10 @@ generated_by: main-agent
 | # | 缺陷 | 核实依据 | 承接 |
 |---|---|---|---|
 | 3 | `allow_local` 旁路：`server.api_key` 为空时，无凭证 `DELETE /api/v1/entries/{slug}` 返 200 且真删除 | P1 §1.2 表四 ※ 注 + P1 §7 Q15；`api/entries.py:477` 与 `entry_service.py:993` 首部早退。**户主策略裁定不纳入本任务**（改变既有 local 模式部署语义，属产品/兼容判断） | 登记为已知风险；交 S1/后续任务 |
-| 4 | `add_dirs` 根目录未做 allowlist 校验（越界目录返回 201 空 entry，逐叶子拒绝故零内容泄漏） | cso 审计 low-7；`services/file_service.py:108` 与 `git show HEAD~2` **逐字相同** ⇒ 本任务零改动该文件 | 既有缺陷，P7 登记 DEBT |
-| 5 | share 链接对**已归档** entry 仍返回正文 | cso 审计 medium-4；`get_entry_with_share` 与 HEAD 逐行相同 | 既有缺陷，P7 + DEBT |
+| 4 | `add_dirs` 根目录未做 allowlist 校验（越界目录返回 201 空 entry，逐叶子拒绝故零内容泄漏） | cso 审计 low-7；`services/file_service.py:108` 与 `git show HEAD~2` **逐字相同** ⇒ 本任务零改动该文件 | 既有缺陷，已在 P8 登记 **DEBT0024** |
+| 5 | share 链接对**已归档** entry 仍返回正文 | cso 审计 medium-4；`get_entry_with_share` 与 HEAD 逐行相同 | 既有缺陷，已在 P8 登记 **DEBT0025** |
 | 6 | AS 签名密钥默认回落会话 JWT 密钥（一次磁盘泄露同时影响两面） | cso 审计 medium-3；已裁定「可接受并记录」，并在 `docs/process/oauth-deployment.md` §1.2 给出隔离建议（`PEEKVIEW_OAUTH__SIGNING_SECRET`） | 已文档化，不阻塞 |
-| 7 | `SettingsView` 移动端「用户管理」分区标题重复渲染两次 | vision 报告附带发现；`SettingsView.vue:52`（`h2`）+ `UserManagerTab.vue:4`（`h1`）。`git show HEAD~2` 同样存在 ⇒ 非本任务引入 | 既有缺陷，P7 登记 DEBT |
+| 7 | `SettingsView` 移动端「用户管理」分区标题重复渲染两次 | vision 报告附带发现；`SettingsView.vue:52`（`h2`）+ `UserManagerTab.vue:4`（`h1`）。`git show HEAD~2` 同样存在 ⇒ 非本任务引入 | 既有 UI 瑕疵，按三分法不登记 DEBT（v0.28.0 逐字同构），仅在此留存 |
 
 ## 三、本任务**已修复**并加守护的缺陷（列此仅为对照，不属豁免）
 
