@@ -352,6 +352,9 @@ test.describe('TPV0107 desktop 1280x800', () => {
     expect(metrics.docOverflow).toBe(true)
     expect(metrics.elOverflow).toBe(true)
 
+    // Screenshot the target region (not just the viewport top) so the evidence
+    // actually shows the authorized-apps content being asserted above.
+    await container.scrollIntoViewIfNeeded()
     await page.screenshot({ path: `${EVIDENCE_DIR}/desktop_1280x800.png` })
 
     // 桌面端撤销使列表条数 -1
@@ -682,6 +685,9 @@ test.describe('TPV0107 mobile 390x844', () => {
       expect(metrics.opacity, '移动端撤销按钮须常显（opacity === 1）').toBe('1')
     }
 
+    // Scroll the target section into view first: a plain viewport screenshot
+    // would only capture the top of the settings page (Profile/Security).
+    await mobileSection.scrollIntoViewIfNeeded()
     await page.screenshot({ path: `${EVIDENCE_DIR}/mobile_390x844.png` })
 
     // 移动端执行撤销使列表条数 -1
