@@ -8,6 +8,36 @@
 
 ---
 
+## v0.28.0 → v0.29.0（非成员 admin 不再绕过团队资源可见性；MCP 可用 OAuth 接入）
+
+**升级顺序：任意顺序**。后端（peekview 0.29.0）与 MCP（0.13.0）之间**无强版本协同**——MCP 的 `pv_` 模式行为完全不变；OAuth 接入是可选新能力，不开启即与旧版一致。
+
+升级动作：`pipx upgrade peekview` → `sudo systemctl restart peekview`。OAuth 相关能力**默认关闭**，需显式配置才生效（见 `docs/process/oauth-deployment.md`）。
+
+### 破坏性变更：非成员 admin 对团队 entry 的四条路径由 200 改为 404
+
+本次把授权判断收敛为四层合取式（身份 → 凭证域 → 用户权限 → 资源规则），其中资源规则层（L4）**不再有 admin 旁路**：admin 身份只在 L3 抬高「可见范围」，到 L4 仍须满足资源自身的可见性约束（团队成员 / owner / 公开）。
+
+**受影响的行为**（仅限「**admin 且不是该团队成员**」这一身份）：
+
+| 路径 | 变更前 | 变更后 |
+|---|---|---|
+| `GET /api/v1/entries/{slug}`（团队 entry） | 200 | **404** |
+| `PUT/PATCH /api/v1/entries/{slug}`（团队 entry） | 200 | **404** |
+| `GET .../download`（团队 entry） | 200 | **404** |
+| `DELETE /api/v1/entries/{slug}`（团队 entry） | 200 | **404** |
+| `GET /api/v1/entries/{slug}?share=<token>` | 200 | **404** |
+
+**不受影响**：团队**成员**（含非 owner 成员）的读写行为不变；admin 对**非团队**的私有 entry 仍保留特权（200）；admin 通过 `?share=` 读取非团队 entry 不受影响。
+
+**为什么改**：此前 admin 可读取任意团队内部内容，与「团队是成员边界」的产品语义冲突，也让「私有资源对非授权者返回 404 而非 403（防 slug 枚举）」这条既有约定在团队域出现例外。
+
+**如果你的部署依赖 admin 跨团队读取**：请把该 admin 加入目标团队（`POST /api/v1/teams/{slug}/members`），或改用团队 entry 的 share 令牌。这是刻意收紧，不会回退。
+
+### 新增：OAuth 接入（默认关闭）
+
+开启方式、配置项、迁移与回滚见 `docs/process/oauth-deployment.md`。要点：`ApiKey` 新增可空列 `scopes`（`NULL` = 保持全权，与升级前一致）；不配置 `PEEKVIEW_OAUTH__ENABLED=true` 时不会创建任何 OAuth 表、不会注册任何 OAuth 路由，既有登录 / `pv_` Key / 分享链接 / MCP `pv_` 模式行为均不变。
+
 ## v0.26.1 → v0.27.0（时间字段带 `Z` 后缀，UTC 语义显式化）
 
 **升级顺序：任意顺序**。后端（peekview 0.27.0）与 MCP（0.12.0）之间**无版本协同要求**——MCP 代码未改，其两处 `new Date(...)` 消费（`createEntry.ts` / `publishFiles.ts`）在本次变更后由「错 8 小时」变为正确。

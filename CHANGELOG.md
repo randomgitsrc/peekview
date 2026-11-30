@@ -7,6 +7,27 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **统一访问认证与 MCP 授权体系（TPV0107）**：把原先分散在 `api/*` 与 `services/*` 的权限判断收敛为一套四层合取式决策——L1 身份 → L2 凭证与授权域 → L3 用户资源权限 → L4 资源规则，`backend/peekview/security/access_decision.py` 的 `decide()` 是唯一出口。三个不变量由测试守护：I1（scope 不能提权，取交集而非并集）、I2（缺省拒绝，空 scope 不等于全权）、I3（L4 不被 L2 短路，L4 内零 `is_admin`）
+- 内置 OAuth 2.1 授权服务器（`backend/peekview/oauth/`，authlib rfc6749 核心 + 自写存储与适配层）：授权码 + PKCE（强制 S256）、refresh 轮换（重放即吊销整链）、有状态令牌（库内只存 `sha256` 摘要）、RFC 8414 / 9728 元数据发现、管理员客户端管理与用户自助撤销。默认**关闭**，开启后不影响既有登录 / `pv_` API Key / 分享链接 / MCP `pv_` 模式
+- MCP Server 支持 OAuth 接入（Streamable HTTP）：客户端可用 `at_` 访问令牌接入，MCP 以自身第一方凭证向 `/api/v1/auth/oauth/introspect` 校验入站令牌（**不原样转发**客户端令牌，符合 MCP 2026-07-28 硬要求），下游凭证「换取一次 + 缓存 + 单飞 + 落盘」避免轮换自毁
+- 前端「已授权应用」设置页与授权确认页：列表展示应用名 / 授权范围 / 授权时间，可撤销（悲观更新）；确认页十态可观测（`data-consent-state`），桌面与移动双档适配
+- 文档：`docs/architecture/authz-model.md`（58 个 API × 6 个 MCP 工具的 scope 映射）、`docs/process/oauth-deployment.md`（配置 / 迁移 / 升级 / 运维 / 回滚 / 排障）
+
+### 变更
+
+- `ApiKey` 新增可空列 `scopes`：`NULL` 表示保持全权（与升级前一致），非空表示限权。既有 `pv_` Key 客户端的鉴权行为不变（TPV0107）
+- 非成员 **admin** 对团队 entry 的特权收紧：`read` / `write` / `download` / `delete` 与 `?share=` 令牌读取由 200 改为 **404**（与普通非成员一致，防 slug 枚举）。这是一处**行为变更**，迁移与影响面见 `docs/process/upgrading.md`（TPV0107）
+
+### 修复
+
+- **授权层级旁路**：`teams` / `shares` / `stars` 路由此前不传递凭证对象，导致 service 层回退到一个伪造的全权凭证——scope 为空的 OAuth 令牌可删除团队、可签发分享链接。现 13 条路由全部透传真实凭证，新增 `test_tpv0107_l2_bypass.py` 守护（TPV0107）
+- **CSRF 同源校验可自证绕过**：授权确认端点曾把请求自身的 `Host` 头与 `cors_origins` 一并当作可信同源基准，任何能改写 `Host` 的中间层或非浏览器客户端都能自证通过。现只信任部署侧配置（`server.base_url` / `oauth.issuer_url`），两者皆空时 fail-closed（TPV0107）
+- **OAuth 端点无速率限制**：令牌 / 授权确认 / 管理员客户端端点此前不限流，而 `main.py` 里那行「全局默认限流」对 slowapi 实际无效（它只读构造期的私有属性）。现 5 个端点显式限额，并移除该行死代码（TPV0107）
+- `.well-known` 的未知子路径此前会落进 SPA catch-all 并返回 "Entry not found"，现返回干净的 404；OAuth 关闭时相关路由完全不注册（TPV0107）
+
+
 ## [0.28.0] - 2026-11-26
 
 ### 新增
