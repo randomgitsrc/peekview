@@ -1,5 +1,5 @@
 task_id: TPV0107
-phase: P5
+phase: P6
 retries: {}
 meta:
   priority: high
@@ -9,6 +9,8 @@ created: '2026-11-29'
 updated: '2026-11-29T03:15:00Z'
 judge:
   enabled: true
+  rounds: 2
+  ledger_duplicate_notes: ad7f8b/25986af 同为首轮；a4f658 为终轮
 history:
 - phase: P0
   action: created

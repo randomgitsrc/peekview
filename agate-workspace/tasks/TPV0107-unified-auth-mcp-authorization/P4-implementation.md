@@ -45,8 +45,8 @@ entry、未对生产数据库执行任何 `sqlite3` 操作。全部测试与探�
 | 2 | `b2-grant-protocol-l2` | L2 唯一实现：`credential_limit()` + `Grant` 协议（含 share adapter）；58×6 对照表落文档 | **新** `security/grant_model.py`、`security/credential_limit.py`、`docs/architecture/authz-model.md` | `exit_code: 0` |
 | 3 | `b3-access-decision-core` | `decide()` = L3∧L2∧L4 的唯一实现（含 I1–I3 + admin 位置） | **新** `security/user_permission.py`、`security/resource_policy.py`、`security/access_decision.py` | `exit_code: 1`（`expected_red` = 等待 b4/b5/b6/b8/b10 接线的 HTTP 用例） |
 | 4 | `b4-converge-entry` | entry 域全部访问判定走 `decide()`（含 `can_read_entry`、delete 三连判、`?share=` 分支） | **改** `services/entry_service.py`、`api/entries.py`、`tests/test_share_team.py`（Q16 裁决同步） | `exit_code: 0` |
-| 5 | `b5-converge-files-share` | 文件下载域 + share 域判定走 `decide()`（含 `files.py` 直接调用点） | **改** `api/files.py`、`services/share_service.py`（`api/shares.py` 未改 ⇒ share 域路由层无凭证透传，见 §5.4） | `exit_code: 0` |
-| 6 | `b6-converge-team-apikey` | team 域 + apikey 域判定走 `decide()`；`ApiKey.scopes` 有消费方 | **改** `services/team_service.py`、`services/apikey_service.py`、`api/apikeys.py`（`api/teams.py` 未改 ⇒ team 域路由层无凭证透传，见 §5.4） | `exit_code: 0` |
+| 5 | `b5-converge-files-share` | 文件下载域 + share 域判定走 `decide()`（含 `files.py` 直接调用点） | **改** `api/files.py`、`services/share_service.py`。（`api/shares.py` 当时未改，**已于 P4 期间由 `p4-l2fix` 补齐 4 处 credential 透传**——见 §5.4 的 `[CORRECTION]`） | `exit_code: 0` |
+| 6 | `b6-converge-team-apikey` | team 域 + apikey 域判定走 `decide()`；`ApiKey.scopes` 有消费方 | **改** `services/team_service.py`、`services/apikey_service.py`、`api/apikeys.py`。（`api/teams.py` 当时未改，**已于 P4 期间由 `p4-l2fix` 补齐 9 处 credential 透传**——见 §5.4 的 `[CORRECTION]`） | `exit_code: 0` |
 | 7 | `b7-oauth-core` | AS 协议核心可用：Starlette 适配层 + grant + 有状态 token store | **新** `oauth/__init__.py`、`oauth/store.py`、`oauth/grants.py`、`oauth/starlette_adapter.py` | **无批级日志**（`P4-evidence/b7-*.log` 不存在）；见 §8 |
 | 8 | `b8-oauth-surface` | AS 对外面完成：授权/令牌/撤销端点 + `.well-known` + CSRF + admin client 管理端点 | **新** `oauth/csrf.py`、`oauth/wellknown.py`、`oauth/server.py` | **无批级日志**；见 §8 |
 | 9 | `b9-schema-config` | 四表 + `ApiKey.scopes` 幂等迁移；`PeekOAuth` 配置（默认关闭） | **改** `models.py`、`database.py`、`config.py` | `exit_code: 0` |
@@ -286,7 +286,13 @@ WARNING-only 且不触发。
 
 ---
 
-## 5.4 🔴 汇总期发现的实现缺口：`teams` / `shares` / `stars` 路由未透传 `Credential`，导致 L2 被完全旁路
+## 5.4 ✅ [CORRECTION 2026-11-30] 汇总期发现的实现缺口：`teams` / `shares` / `stars` 路由未透传 `Credential`
+
+> **[CORRECTION 2026-11-30，主 Agent]**：本节记录的缺口**已在 P4 期间修复**（`p4-l2fix`，同一 P4 commit 内），
+> 并有 `backend/tests/test_tpv0107_l2_bypass.py` 4 个用例守护。修复后实测：`api/teams.py` 9 处、
+> `api/shares.py` 4 处、`api/stars.py` 3 处 credential 引用；空 scope OAuth token 对
+> teams PATCH/DELETE、shares POST、stars GET **全部 403**；仅 `read` scope 时写操作 403 而 `GET /stars` 200。
+> **本节以下内容保留为「当时的发现记录」，不是当前状态。**
 
 > **性质**：这不是 `[DESIGN_GAP]`（不是"P2 有歧义我自主决策"），而是**实现与该批自己声明的 `decide()` 收敛目标不一致**——
 > `b6` 的交付能力写的是"team 域 + apikey 域判定走 `decide()`"，实际 `api/teams.py` 从未把
@@ -395,8 +401,8 @@ WARNING-only 且不触发。
 | 19 | 设计形式化与验收脚本同源：`verify_spec_derived.py` 12 项 CHECK 全 PASS | **已达成（机械实测）** | 亲跑 → `RESULT: 12/12 checks PASS`（含 CHECK-10 `openapi=58 ops` 对账、CHECK-11 Container 6/6 场景） |
 | 20 | Z1 全集阻断 + Z2/Z4 `Container` 三层状态码与四分支 + N10 Team 成员可读 | **已达成（由 P5 全量确认）** | `test_z1`（19 个禁授端点全 403 + 反向对照 200/403）、`test_z2_z4`（401/403/422/201 四分支）、`test_z3`（N10 成员 200）全通过 |
 
-**小计**：已达成 **17** 项（含 12b/12c/12d 三个子项按 1 计则 #1–#20 共 23 个判定点中 19 项达标）·
-由 P5/P6 承担 **3** 项（#6 部分、#8、#15）·~~未达成 1 项（#16）~~ → **[CORRECTION] #16 已补齐（见 §2.1）**·
+**小计（按上表逐行数，不另做算术）**：已达成 **20** 项 · 由 P5/P6 承担 **2** 项（#8、#15）·
+#16 原判未达成，**[CORRECTION] 已由主 Agent 补齐**（见 §2.1）·
 **形式上达成但语义存缺口 1 项（#12c 的 `resource=None` 声称面，见 §5.4）**。
 
 ---
@@ -474,5 +480,5 @@ WARNING-only 且不触发。
 ## 10. 返回主 Agent 的三行摘要
 
 1. **产出**：`agate-workspace/tasks/TPV0107-unified-auth-mcp-authorization/P4-implementation.md`——汇总 15 批实现、52 文件改动面、8 条 `DESIGN_GAP` 与 6 处既有测试同步更新，含 P2 `§6` #1–#20 逐条对照；**并额外发现 1 处门禁抓不到的安全语义缺口（§5.4）**。
-2. **数据**：15 批（14 批代码已落地 + `b14` 仅 E2E spec 到位、`oauth-deployment.md` 与 `seed-debug.py` 的 OAuth 段缺失 ⇒ `§6 #16` 未达成） / 52 文件：`peekview` 28 + 后端测试 8 + `pyproject` 1 + `mcp_server` 7 + `frontend-v3` 6 + `docs` 1 + `scripts` 1 / `[DESIGN_GAP]` **8** 条（派发指引漏计 `b8` 的 4 条） / **`[SCOPE+]-类缺口 1 项**：`teams`·`shares`·`stars` 路由未透传 `Credential`，只读/空 scope OAuth token 可 `PATCH`/`DELETE` 团队、可签发 share（§5.4，全量 1278 passed 无法拦下）。
+2. **数据**：15 批（14 批代码已落地 + `b14` 仅 E2E spec 到位、`oauth-deployment.md` 与 `seed-debug.py` 的 OAuth 段缺失 ⇒ 当时 `§6 #16` 未达成；**[CORRECTION]** 二者随后已由主 Agent 补齐，`§6 #16` 现为已达成） / **67 文件**（`git diff --numstat a4e02aa8^..a4e02aa8 -- . ':!agate-workspace'` = 67；聚合时先记的是 52，之后同 commit 内又并入 `p4-l2fix`/`p4-csofix`/`p4-mcpfix` 与主 Agent 自补 `b14` 的产物） / `[DESIGN_GAP]` **8** 条（派发指引漏计 `b8` 的 4 条） / **`[SCOPE+]-类缺口 1 项（已修复）**：`teams`·`shares`·`stars` 路由当时未透传 `Credential`，空 scope OAuth token 可 `PATCH`/`DELETE` 团队、可签发 share（§5.4，全量 1278 passed 无法拦下）；**[CORRECTION] 已由 `p4-l2fix` 修复并加 `test_tpv0107_l2_bypass.py` 守护**。
 3. **自检**：`check-frontmatter.py P4-implementation.md` → **exit 0**；`implementation_dir: backend/peekview/` 存在；`grep -c "^\[DESIGN_GAP:"` = **8** = 汇总条目数。

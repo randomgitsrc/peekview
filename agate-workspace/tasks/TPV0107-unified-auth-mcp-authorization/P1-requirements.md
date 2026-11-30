@@ -556,6 +556,13 @@ bob 是否仍存在？ count = 0    ← 用户被实际删除
 - Given 存在 N 类凭证（N ≥ 3）
 - When 逐类检查其在「后端入口」与「MCP Server 入口」的识别结果
 - Then N 类在两侧的识别结果**逐类一致**；不存在「后端认识但 MCP 一律拒绝」或反之的情形（当前 `server.ts:104` 只认 `pv_` 前缀，本条在实现前即 FAIL）
+- **[BASELINE_CHANGE: 2026-11-30，主 Agent 批准] 排除 `SESSION_JWT` 于「逐类一致」的适用范围**
+  实现刻意为 MCP 收窄：`server.ts` 对 `Bearer` 中的 `SESSION_JWT` 显式返回
+  `401 Session JWT is not accepted; use OAuth access token or API Key`，而后端仍接受会话 JWT。
+  理由：MCP Server 是**独立进程/独立信任域**，会话 JWT 是浏览器侧凭据，把它交给 MCP 等于把
+  浏览器会话搬到第三方进程，且 P2 只承诺 MCP 接受 `pv_` + `at_` 两类。该收窄是**更严**而非更松，
+  故不违反本条的安全意图；「逐类一致」改为在 **`pv_` / `at_` / 无效凭证** 三类上校验（这三类两侧一致）。
+  证据：`packages/mcp-server/src/server.ts:127-129`、`packages/mcp-server/tests/tpv0107_oauth.test.ts`。
 
 #### BDD-34: MCP Server 不把客户端凭证原样转发给下游
 - Given MCP Server 收到一个客户端凭证
