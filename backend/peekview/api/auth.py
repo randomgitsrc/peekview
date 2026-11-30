@@ -5,11 +5,16 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from peekview.api.captcha import enforce_captcha
-from peekview.api.rate_limit import limiter, login_rate_limit
+from peekview.api.rate_limit import (
+    limiter,
+    login_rate_limit,
+    oauth_introspect_rate_limit,
+)
 from peekview.auth import (
     create_access_token,
     hash_password,
@@ -33,6 +38,7 @@ from peekview.models import (
     UserRegister,
     UserResponse,
 )
+from peekview.security.credential_limit import require_non_oauth_auth
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +211,7 @@ async def get_me(user: User = Depends(require_auth)) -> UserResponse:
 async def update_profile(
     data: UpdateProfileRequest,
     request: Request,
-    current_user: User = Depends(require_auth),
+    current_user: User = Depends(require_non_oauth_auth),
 ) -> UserResponse:
     engine = request.app.state.engine
     with Session(engine) as session:
@@ -231,7 +237,7 @@ async def update_profile(
 @router.delete("/me", status_code=204)
 async def delete_self(
     request: Request,
-    current_user: User = Depends(require_auth),
+    current_user: User = Depends(require_non_oauth_auth),
 ) -> None:
     engine = request.app.state.engine
     admin_service = request.app.state.admin_service
@@ -255,7 +261,7 @@ async def delete_self(
 async def change_password(
     data: ChangePasswordRequest,
     request: Request,
-    current_user: User = Depends(require_auth),
+    current_user: User = Depends(require_non_oauth_auth),
 ) -> None:
     engine = request.app.state.engine
 
@@ -269,3 +275,56 @@ async def change_password(
         user.password_hash = hash_password(data.new_password)
         session.add(user)
         session.commit()
+
+
+class TokenIntrospectionRequest(BaseModel):
+    """Body for OAuth token introspection (RFC 7662 style, first-party caller only)."""
+
+    token: str = Field(min_length=1, max_length=4096)
+
+
+class TokenIntrospectionResponse(BaseModel):
+    active: bool
+    user_id: int | None = None
+    username: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+
+@router.post("/oauth/introspect", include_in_schema=False)
+@limiter.limit(oauth_introspect_rate_limit)
+async def introspect_oauth_token(
+    data: TokenIntrospectionRequest,
+    request: Request,
+    _caller: User = Depends(require_non_oauth_auth),
+) -> TokenIntrospectionResponse:
+    """Validate a third-party OAuth access token **on behalf of** a trusted first-party caller.
+
+    This exists so the MCP Server can verify the token a client presented to it
+    without ever forwarding that token as a `Bearer` credential (MCP 2026-07-28:
+    "The MCP server MUST NOT pass through the token it received from the MCP
+    client"). The caller authenticates with its own first-party credential; the
+    token under inspection travels in the request body and is resolved through the
+    same strict verifier the API itself uses (signature, exp, aud, iss, DB state,
+    scope intersection). An unknown/invalid token yields `active: false` rather
+    than an error, so the endpoint is not an existence oracle.
+    """
+    from peekview.oauth.store import resolve_access_token
+
+    credential = resolve_access_token(request, data.token)
+    if credential is None or credential.user is None:
+        return TokenIntrospectionResponse(active=False)
+
+    scopes = credential.scopes
+    if isinstance(scopes, str):
+        parsed_scopes = [s for s in scopes.split() if s]
+    elif scopes is None:
+        parsed_scopes = []
+    else:
+        parsed_scopes = sorted(str(s) for s in scopes)
+
+    return TokenIntrospectionResponse(
+        active=True,
+        user_id=credential.user.id,
+        username=credential.user.username,
+        scopes=parsed_scopes,
+    )

@@ -50,6 +50,11 @@ const routes: RouteRecordRaw[] = [
     component: () => import('./views/NotFoundView.vue'),
   },
   {
+    path: '/oauth/authorize',
+    name: 'oauth-consent',
+    component: () => import('./views/OAuthConsentView.vue'),
+  },
+  {
     path: '/:slug',
     name: 'detail',
     component: () => import('./views/EntryDetailView.vue'),

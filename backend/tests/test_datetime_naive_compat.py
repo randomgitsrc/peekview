@@ -15,7 +15,8 @@ BDD coverage (1:1 with P1-requirements.md):
   BDD-6: naive UTC storage semantics preserved (no timezone drift on read-back)
   BDD-9: every aware assignment path (default_factory=now_utc / now(timezone.utc))
          binds as an equivalent naive UTC value
-  BDD-16: all 25 table datetime columns are declared explicitly naive (static scan)
+  BDD-16: all table datetime columns are declared explicitly naive (static scan;
+          count baseline is asserted exactly so a newly added table surfaces here)
 
 All writes go to a throwaway in-memory / tmp_path SQLite DB (autouse conftest
 isolation), never to production data.
@@ -284,8 +285,15 @@ class TestBdd16ExplicitNaiveColumns:
 
     def test_bdd_16_all_datetime_columns_explicit_naive(self):
         columns = _all_datetime_columns()
-        assert len(columns) == 25, (
-            f"expected 25 table datetime columns, found {len(columns)}: {columns}"
+        # TPV0107 added the four OAuth/AS tables (OAuthClient / OAuthGrant /
+        # OAuthToken / OAuthConsentPending) contributing 14 datetime columns, which
+        # is the only reason this total moved. The baseline stays an exact equality
+        # so a future table addition fails here loudly instead of silently widening
+        # the scan (the assertion's purpose is "no implicit-timezone column slipped
+        # in", and the count guard is what makes a new table visible at all).
+        expected_total = 25 + 14
+        assert len(columns) == expected_total, (
+            f"expected {expected_total} table datetime columns, found {len(columns)}: {columns}"
         )
 
         implicit = [

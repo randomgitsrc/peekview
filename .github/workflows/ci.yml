@@ -87,7 +87,44 @@ jobs:
           echo "✅ Build output verified"
 
   # ──────────────────────────────────────────
-  # Job 3: 文档与版本一致性检查
+  # Job 3: MCP Server 单测
+  # 覆盖 packages/mcp-server 的 OAuth/授权行为（BDD-33..38）。
+  # test:unit 是目录级 include（排除 tests/e2e 与 tests/integration 这两个
+  # 需要真实 backend 的目录），新增测试文件会被自动纳入，无需逐文件登记。
+  # ──────────────────────────────────────────
+  mcp-test:
+    name: MCP Server Tests (vitest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: packages/mcp-server/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd packages/mcp-server
+          npm ci
+
+      - name: Build
+        run: |
+          cd packages/mcp-server
+          npm run build
+
+      - name: Run unit tests
+        run: |
+          cd packages/mcp-server
+          npm run test:unit
+
+  # ──────────────────────────────────────────
+  # Job 4: 文档与版本一致性检查
   # 只在相关文件变更时触发，避免每次都跑
   # ──────────────────────────────────────────
   doc-consistency:

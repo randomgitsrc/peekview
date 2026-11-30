@@ -25,6 +25,15 @@ logger = logging.getLogger(__name__)
 FTS_CONTENT_TRUNCATE = 100_000
 FTS_CONTENT_MAX_PER_ENTRY = 1_000_000
 
+OAUTH_TABLES = frozenset(
+    {
+        "oauth_clients",
+        "oauth_grants",
+        "oauth_tokens",
+        "oauth_consent_pending",
+    }
+)
+
 
 # Default SQLite pragmas for performance and safety
 _BASE_PRAGMAS = {
@@ -55,7 +64,7 @@ def _default_pragmas() -> dict:
     return pragmas
 
 
-def _run_migrations(engine: Engine) -> None:
+def _run_migrations(engine: Engine, oauth_enabled: bool = False) -> None:
     """Run database migrations for schema evolution.
 
     Adds new columns to existing tables without breaking existing data.
@@ -280,6 +289,142 @@ def _run_migrations(engine: Engine) -> None:
         conn.commit()
         logger.info("Migration: ensured teams / team_members tables + team_id column")
 
+        # TPV0107: optional scopes column on api_keys (NULL = full privilege)
+        apikey_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(api_keys)"))}
+        if "scopes" not in apikey_columns:
+            conn.execute(text("ALTER TABLE api_keys ADD COLUMN scopes TEXT DEFAULT NULL"))
+            conn.commit()
+            logger.info("Migration: added scopes column to api_keys")
+
+        if oauth_enabled:
+            _ensure_oauth_tables(conn)
+
+
+def _ensure_oauth_tables(conn) -> None:
+    """Create OAuth AS tables and indexes without SQL foreign keys (D1/BDD-28)."""
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+            id INTEGER PRIMARY KEY,
+            client_id VARCHAR(128) NOT NULL,
+            client_name VARCHAR(200) NOT NULL,
+            client_secret_hash VARCHAR(128),
+            redirect_uris JSON NOT NULL,
+            grant_types JSON NOT NULL,
+            response_types JSON NOT NULL,
+            token_endpoint_auth_method VARCHAR(64) NOT NULL DEFAULT 'none',
+            scope VARCHAR(500) NOT NULL DEFAULT 'read write',
+            user_id INTEGER,
+            is_active BOOLEAN NOT NULL DEFAULT 1,
+            revoked_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """))
+    conn.execute(text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_oauth_clients_client_id
+        ON oauth_clients(client_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_clients_user_id
+        ON oauth_clients(user_id)
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS oauth_grants (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            client_id VARCHAR(128) NOT NULL,
+            scopes TEXT,
+            expires_at DATETIME,
+            revoked_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_grants_user_id ON oauth_grants(user_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_grants_client_id ON oauth_grants(client_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_oauth_grants_user_client
+        ON oauth_grants(user_id, client_id)
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS oauth_tokens (
+            id INTEGER PRIMARY KEY,
+            grant_id INTEGER,
+            user_id INTEGER,
+            client_id VARCHAR(128),
+            token_hash VARCHAR(64) NOT NULL,
+            token_type VARCHAR(32) NOT NULL DEFAULT 'access',
+            scope TEXT,
+            parent_token_id INTEGER,
+            expires_at DATETIME,
+            revoked_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """))
+    conn.execute(text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_oauth_tokens_token_hash
+        ON oauth_tokens(token_hash)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_tokens_grant_id ON oauth_tokens(grant_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_tokens_user_id ON oauth_tokens(user_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_tokens_client_id ON oauth_tokens(client_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_tokens_parent_token_id
+        ON oauth_tokens(parent_token_id)
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS oauth_consent_pending (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            client_id VARCHAR(128) NOT NULL,
+            redirect_uri VARCHAR(2000) NOT NULL,
+            scope VARCHAR(500) NOT NULL DEFAULT '',
+            state VARCHAR(500),
+            code_challenge VARCHAR(256),
+            code_challenge_method VARCHAR(16),
+            csrf_token_hash VARCHAR(64) NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'pending',
+            auth_code_hash VARCHAR(64),
+            grant_id INTEGER,
+            code_used_at DATETIME,
+            expires_at DATETIME NOT NULL,
+            consumed_at DATETIME,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """))
+    conn.execute(text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_oauth_consent_pending_csrf_token_hash
+        ON oauth_consent_pending(csrf_token_hash)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_consent_pending_user_id
+        ON oauth_consent_pending(user_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_consent_pending_client_id
+        ON oauth_consent_pending(client_id)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_consent_pending_auth_code_hash
+        ON oauth_consent_pending(auth_code_hash)
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_oauth_consent_pending_grant_id
+        ON oauth_consent_pending(grant_id)
+    """))
+    conn.commit()
+    logger.info("Migration: ensured OAuth AS tables")
+
 
 FTS_VERSION = 2  # v1 = original (unicode61, no jieba), v2 = jieba tokenized
 
@@ -328,7 +473,11 @@ def check_schema(engine: Engine) -> None:
         raise SchemaMismatchError(missing_columns)
 
 
-def init_db(db_path: Path | str, run_migrations: bool = False) -> Engine:
+def init_db(
+    db_path: Path | str,
+    run_migrations: bool = False,
+    oauth_enabled: bool = False,
+) -> Engine:
     """Initialize the database with proper settings.
 
     Creates tables if they don't exist and sets up FTS5 virtual table
@@ -337,6 +486,7 @@ def init_db(db_path: Path | str, run_migrations: bool = False) -> Engine:
     Args:
         db_path: Path to SQLite database file
         run_migrations: If True, run schema migrations (Server startup only)
+        oauth_enabled: If True, include OAuth AS tables during initialization
 
     Returns:
         Configured SQLAlchemy Engine
@@ -370,12 +520,20 @@ def init_db(db_path: Path | str, run_migrations: bool = False) -> Engine:
     # Ensure models are registered before create_all
     from peekview import models as _models  # noqa: F401
 
-    # Create tables
-    SQLModel.metadata.create_all(engine)
+    # Create tables (skip OAuth AS tables when OAuth is disabled)
+    if oauth_enabled:
+        SQLModel.metadata.create_all(engine)
+    else:
+        non_oauth_tables = [
+            table
+            for name, table in SQLModel.metadata.tables.items()
+            if name not in OAUTH_TABLES
+        ]
+        SQLModel.metadata.create_all(engine, tables=non_oauth_tables)
 
     # Run migrations (must be after create_all so users table exists)
     if run_migrations:
-        _run_migrations(engine)
+        _run_migrations(engine, oauth_enabled=oauth_enabled)
 
     # Setup indexes (always run, idempotent)
     _setup_indexes(engine)
@@ -528,7 +686,7 @@ def get_engine(config_or_path: PeekConfig | Path | str | None = None) -> Engine:
     from peekview.config import PeekConfig
 
     if isinstance(config_or_path, PeekConfig):
-        return init_db(config_or_path.db_path)
+        return init_db(config_or_path.db_path, oauth_enabled=config_or_path.oauth.enabled)
     elif config_or_path:
         return init_db(config_or_path)
     else:

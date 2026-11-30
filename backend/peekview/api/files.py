@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 import re
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -17,10 +18,14 @@ from peekview.api._shared import (
     _is_global_api_key_auth,
     _record_read_async,
 )
-from peekview.auth import get_current_user
+from peekview.auth import resolve_principal
 from peekview.exceptions import NotFoundError
 from peekview.language import detect_language
-from peekview.models import Entry, EntryRawResponse, File, RawFileItem, Team, TeamRef, User
+from peekview.models import Entry, EntryRawResponse, EntryStatus, File, RawFileItem, Team, TeamRef
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import Credential, CredentialKind
+from peekview.security.grant_model import EntryShareAdapter
+from peekview.security.resource_policy import Resource, ResourceKind
 from peekview.services.html_render_service import (
     _BINARY_SIZE_LIMIT,
     _MAX_INJECT_FILE_BYTES,
@@ -30,6 +35,8 @@ from peekview.services.html_render_service import (
     inject_resources,
     select_inject_ids,
 )
+from peekview.services.star_service import find_live_star
+from peekview.services.team_membership import team_membership_exists, team_owner_exists
 from peekview.storage import StorageManager
 
 logger = logging.getLogger(__name__)
@@ -130,57 +137,130 @@ def _determine_content_type(file_record: File) -> str:
     return "application/octet-stream"
 
 
-def _resolve_entry(request: Request, slug: str, current_user: User | None) -> int:
-    """Resolve entry with visibility check via EntryService.
+_UNSET = object()
 
-    Returns the entry ID on success. Raises NotFoundError if entry
-    not found or not visible to the current user.
 
-    Uses EntryService.get_entry() for non-global-API-key requests,
-    which centralizes visibility logic (owner, admin, public).
-    For global API key auth, fetches entry directly (bypasses visibility).
-    Also checks share cookie for sub-resource access when user is
-    not the owner/admin.
-    """
+def _share_resource_for_grant(entry: Entry) -> Resource:
+    """Build an Entry Resource view for verified active Grant (EntryShare) checks."""
+    return Resource(
+        kind=ResourceKind.ENTRY,
+        key=entry.id,
+        owner_id=entry.owner_id,
+        team_id=entry.team_id,
+        is_public=entry.is_public,
+        status="active",
+    )
+
+
+def _resolve_entry_access(
+    request: Request,
+    slug: str,
+    principal: Credential | None,
+    *,
+    share: str | None = None,
+) -> tuple[Entry, TeamRef | None]:
+    """Resolve an Entry and TeamRef using unified L3->L2->L4 decide() + EntryShareAdapter."""
     service = request.app.state.entry_service
-    global_key_auth = _is_global_api_key_auth(request, current_user)
 
-    if global_key_auth:
-        entry = service.get_entry_by_slug(slug)
+    if _is_global_api_key_auth(request, principal.user if principal else None):
+        entry_record = service.get_entry_by_slug(slug)
+        if not entry_record:
+            raise NotFoundError(f"Entry not found: {slug}")
+        team_ref: TeamRef | None = None
+        if entry_record.team_id is not None:
+            with Session(request.app.state.engine) as session:
+                team_row = session.get(Team, entry_record.team_id)
+            if team_row is not None:
+                team_ref = TeamRef(slug=team_row.slug, name=team_row.name)
+        return entry_record, team_ref
+
+    pre_decision = decide(principal, "read", None)
+    raise_for_decision(pre_decision, ResourceKind.ENTRY)
+
+    current_user_id = principal.user_id if principal and principal.user is not None else None
+    with Session(request.app.state.engine) as session:
+        entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
         if not entry:
             raise NotFoundError(f"Entry not found: {slug}")
-        return entry.id
-    else:
-        current_user_id = current_user.id if current_user else None
-        is_admin = current_user.is_admin if current_user else False
 
-        # First try normal access (public entry, owner, admin)
-        try:
-            entry_response = service.get_entry(
-                slug, current_user_id=current_user_id, is_admin=is_admin
+        is_team_member = (
+            team_membership_exists(session, current_user_id, entry.team_id)
+            if entry.team_id is not None and current_user_id is not None
+            else False
+        )
+        is_team_owner = (
+            team_owner_exists(session, current_user_id, entry.team_id)
+            if entry.team_id is not None and current_user_id is not None
+            else False
+        )
+        has_live_star = (
+            find_live_star(session, entry.id, current_user_id) is not None
+            if entry.status == EntryStatus.ARCHIVED and current_user_id is not None
+            else False
+        )
+        team_row = session.get(Team, entry.team_id) if entry.team_id is not None else None
+        team_ref = TeamRef(slug=team_row.slug, name=team_row.name) if team_row is not None else None
+
+    resource = Resource.for_entry(
+        entry,
+        is_team_member=is_team_member,
+        is_team_owner=is_team_owner,
+        has_live_star=has_live_star,
+    )
+    decision = decide(principal, "read", resource)
+    if decision.allow:
+        return entry, team_ref
+
+    if decision.failed_layer in ("L3", "L2"):
+        raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
+
+    # Anti-enumeration (BDD-2 / R11): deny team entries to logged-in non-privileged
+    # users through both ?share= and peekview_share_{slug} cookie channels.
+    if entry.team_id is not None and current_user_id is not None:
+        raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
+
+    share_service = request.app.state.share_service
+    if share:
+        result = service.get_entry_with_share(slug, share, share_service)
+        if result is None:
+            raise NotFoundError(f"Entry not found: {slug}")
+        _entry_resp, entry_share = result
+        adapter = EntryShareAdapter(entry_share)
+        share_cred = Credential(
+            kind=CredentialKind.SHARE_TOKEN,
+            material=share,
+            scopes=adapter.scopes,
+            resource_keys=frozenset({adapter.resource_key}),
+        )
+        share_decision = decide(share_cred, "read", _share_resource_for_grant(entry))
+        raise_for_decision(share_decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
+        return entry, None
+
+    cookie_value = request.cookies.get(f"peekview_share_{slug}")
+    if cookie_value and not entry.is_public:
+        entry_share = share_service.verify_share_cookie(entry.id, cookie_value)
+        if entry_share is not None:
+            adapter = EntryShareAdapter(entry_share)
+            share_cred = Credential(
+                kind=CredentialKind.SHARE_COOKIE,
+                material=cookie_value,
+                share_slug=slug,
+                scopes=adapter.scopes,
+                resource_keys=frozenset({adapter.resource_key}),
             )
-            return entry_response.id
-        except NotFoundError:
-            pass
+            share_decision = decide(share_cred, "read", _share_resource_for_grant(entry))
+            raise_for_decision(
+                share_decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}"
+            )
+            return entry, None
 
-        # Check share cookie for sub-resource access
-        entry = service.get_entry_by_slug(slug)
-        if not entry:
-            raise NotFoundError(f"Entry not found: {slug}")
+    raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
-        cookie_name = f"peekview_share_{slug}"
-        cookie_value = request.cookies.get(cookie_name)
-        if cookie_value:
-            from peekview.api.entries import _share_cookie_allowed_for_user
 
-            share_service = request.app.state.share_service
-            share = share_service.verify_share_cookie(entry.id, cookie_value)
-            # Anti-enumeration (BDD-2): deny team entries to logged-in
-            # non-privileged users through the cookie channel as well.
-            if share and _share_cookie_allowed_for_user(request, entry, current_user):
-                return entry.id
-
-        raise NotFoundError(f"Entry not found: {slug}")
+def _resolve_entry(request: Request, slug: str, principal: Credential | None) -> int:
+    """Resolve entry ID with unified access decision and share-cookie fallback."""
+    entry, _team_ref = _resolve_entry_access(request, slug, principal)
+    return entry.id
 
 
 @router.get("/{slug}/files/{file_id}")
@@ -188,12 +268,12 @@ async def download_file(
     slug: str,
     file_id: int,
     request: Request,
-    current_user: User | None = Depends(get_current_user),
+    principal: Credential | None = Depends(resolve_principal),
 ):
     """Download a single file (with Content-Disposition: attachment)."""
     service = request.app.state.entry_service
 
-    entry_id = _resolve_entry(request, slug, current_user)
+    entry_id = _resolve_entry(request, slug, principal)
 
     file_record = service.get_file_record(entry_id, file_id)
     if not file_record:
@@ -203,7 +283,7 @@ async def download_file(
 
     entry_record = service.get_entry_record(entry_id)
     channel = _detect_channel(request, slug=slug)
-    current_user_id_dl = current_user.id if current_user else None
+    current_user_id_dl = principal.user_id if principal and principal.user is not None else None
     asyncio.create_task(
         _record_read_async(
             request.app.state,
@@ -229,7 +309,7 @@ async def get_file_content(
     slug: str,
     file_id: int,
     request: Request,
-    current_user: User | None = Depends(get_current_user),
+    principal: Credential | None = Depends(resolve_principal),
 ):
     """Get file content inline (raw text, no Content-Disposition).
 
@@ -238,7 +318,7 @@ async def get_file_content(
     """
     service = request.app.state.entry_service
 
-    entry_id = _resolve_entry(request, slug, current_user)
+    entry_id = _resolve_entry(request, slug, principal)
 
     file_record = service.get_file_record(entry_id, file_id)
     if not file_record:
@@ -248,7 +328,7 @@ async def get_file_content(
 
     entry_record = service.get_entry_record(entry_id)
     channel = _detect_channel(request, slug=slug)
-    current_user_id_fc = current_user.id if current_user else None
+    current_user_id_fc = principal.user_id if principal and principal.user is not None else None
     asyncio.create_task(
         _record_read_async(
             request.app.state,
@@ -308,7 +388,7 @@ async def render_html_file(
     file_id: int,
     request: Request,
     inject: str | None = Query(None, max_length=4096),
-    current_user: User | None = Depends(get_current_user),
+    principal: Credential | None = Depends(resolve_principal),
 ):
     """Render an HTML file with optional sibling resource injection.
 
@@ -319,7 +399,7 @@ async def render_html_file(
     service = request.app.state.entry_service
     storage = service.storage
 
-    entry_id = _resolve_entry(request, slug, current_user)
+    entry_id = _resolve_entry(request, slug, principal)
 
     file_record = service.get_file_record(entry_id, file_id)
     if not file_record:
@@ -464,118 +544,29 @@ def _append_inject_report(html: str, block: str) -> str:
 
 
 async def resolve_entry_raw(
-    request: Request, slug: str, share: str | None = None, purify: bool = False
+    request: Request,
+    slug: str,
+    share: str | None = None,
+    purify: bool = False,
+    principal: Any = _UNSET,
 ) -> Response:
     import json as _json
 
     service = request.app.state.entry_service
     storage = service.storage
-    current_user = get_current_user(request)
+    resolved_principal: Credential | None = (
+        resolve_principal(request) if principal is _UNSET else principal
+    )
 
-    entry_owner_id: int | None = None
-    if share:
-        from peekview.services.share_service import ShareService
-
-        share_service: ShareService = request.app.state.share_service
-        current_user_id = current_user.id if current_user else None
-        is_admin = current_user.is_admin if current_user else False
-
-        with Session(request.app.state.engine) as session:
-            entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
-            if not entry:
-                raise NotFoundError(f"Entry not found: {slug}")
-
-            from peekview.services.team_membership import (
-                team_membership_exists,
-                team_owner_exists,
-            )
-
-            is_team_member = (
-                team_membership_exists(session, current_user_id, entry.team_id)
-                if entry.team_id is not None and current_user_id is not None
-                else False
-            )
-            is_team_owner = (
-                team_owner_exists(session, current_user_id, entry.team_id)
-                if entry.team_id is not None and current_user_id is not None
-                else False
-            )
-            if entry.is_public or (
-                current_user_id is not None
-                and (
-                    is_admin
-                    or entry.owner_id == current_user_id
-                    or is_team_member
-                    or is_team_owner
-                )
-            ):
-                entry_resp = service.get_entry(
-                    slug,
-                    current_user_id=current_user_id,
-                    is_admin=is_admin,
-                    include_read_stats=(
-                        current_user_id is not None
-                        and (is_admin or entry.owner_id == current_user_id)
-                    ),
-                )
-                entry_team_ref = entry_resp.team
-            else:
-                # Anti-enumeration: a logged-in non-member probing a team entry
-                # via a share param must not receive content (BDD-2).
-                if entry.team_id is not None and current_user_id is not None:
-                    raise NotFoundError(f"Entry not found: {slug}")
-                result = service.get_entry_with_share(slug, share, share_service)
-                if result is None:
-                    raise NotFoundError(f"Entry not found: {slug}")
-                entry_resp, _entry_share = result
-                entry_team_ref = None
-
-        entry_id = entry_resp.id
-        entry_slug = entry_resp.slug
-        entry_summary = entry_resp.summary
-        entry_tags = entry_resp.tags
-        entry_created_at = entry_resp.created_at
-        entry_owner_id = entry_resp.owner_id
-    else:
-        global_key_auth = _is_global_api_key_auth(request, current_user)
-        if global_key_auth:
-            entry_record = service.get_entry_by_slug(slug)
-            if not entry_record:
-                raise NotFoundError(f"Entry not found: {slug}")
-            entry_id = entry_record.id
-            entry_slug = entry_record.slug
-            entry_summary = entry_record.summary
-            entry_tags = entry_record.tags or []
-            entry_created_at = entry_record.created_at
-            entry_owner_id = entry_record.owner_id
-            entry_team_ref = None
-            if entry_record.team_id is not None:
-                with Session(request.app.state.engine) as session:
-                    team_row = session.get(Team, entry_record.team_id)
-                if team_row is not None:
-                    entry_team_ref = TeamRef(slug=team_row.slug, name=team_row.name)
-        else:
-            current_user_id = current_user.id if current_user else None
-            is_admin = current_user.is_admin if current_user else False
-            try:
-                entry_resp = service.get_entry(
-                    slug, current_user_id=current_user_id, is_admin=is_admin
-                )
-            except NotFoundError:
-                from peekview.api.entries import _check_share_cookie
-
-                cookie_result = _check_share_cookie(request, slug, service, current_user)
-                if cookie_result is None:
-                    raise
-                entry_resp = cookie_result
-            entry_id = entry_resp.id
-            entry_slug = entry_resp.slug
-            entry_summary = entry_resp.summary
-            entry_tags = entry_resp.tags
-            entry_created_at = entry_resp.created_at
-            entry_owner_id = entry_resp.owner_id
-            # Cookie share access has team nulled in _check_share_cookie.
-            entry_team_ref = entry_resp.team
+    entry_record, entry_team_ref = _resolve_entry_access(
+        request, slug, resolved_principal, share=share
+    )
+    entry_id = entry_record.id
+    entry_slug = entry_record.slug
+    entry_summary = entry_record.summary
+    entry_tags = entry_record.tags or []
+    entry_created_at = entry_record.created_at
+    entry_owner_id = entry_record.owner_id
 
     base = str(request.base_url).rstrip("/")
     raw_url = f"{base}/api/v1/entries/{entry_slug}/raw"
@@ -638,7 +629,11 @@ async def resolve_entry_raw(
         default=str,
     ).replace("</", "<\\/")
 
-    current_user_id_raw = current_user.id if current_user else None
+    current_user_id_raw = (
+        resolved_principal.user_id
+        if resolved_principal and resolved_principal.user is not None
+        else None
+    )
     channel = _detect_channel(request, slug=entry_slug)
     reader_ip = request.client.host if request.client else None
     asyncio.create_task(
@@ -666,6 +661,8 @@ async def get_entry_raw(
     request: Request,
     share: str | None = Query(None, max_length=64),
     purify: bool | None = Query(None),
-    current_user: User | None = Depends(get_current_user),
+    principal: Credential | None = Depends(resolve_principal),
 ):
-    return await resolve_entry_raw(request, slug, share=share, purify=bool(purify))
+    return await resolve_entry_raw(
+        request, slug, share=share, purify=bool(purify), principal=principal
+    )

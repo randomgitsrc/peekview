@@ -18,8 +18,19 @@ from fastapi import Depends, Request
 from jose import JWTError, jwt
 from sqlmodel import Session, select
 
-from peekview.api._shared import _looks_like_jwt
-from peekview.models import API_KEY_PREFIX, User
+from peekview.models import User
+from peekview.security.credential import (
+    SESSION_AUDIENCE,
+    SESSION_FULL_SCOPES,
+    SESSION_TOKEN_TYPE,
+    Credential,
+    CredentialKind,
+    classify,
+    ensure_first_party_request,
+    has_presented_auth_material,
+    is_external_token_kind,
+    resolve_external_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,102 +125,174 @@ def create_access_token(
         "sub": str(user_id),
         "exp": now + timedelta(days=expire_days),
         "iat": now,
+        "typ": SESSION_TOKEN_TYPE,
+        "aud": SESSION_AUDIENCE,
     }
     return jwt.encode(payload, secret_key, algorithm=JWT_ALGORITHM)
 
 
-def decode_access_token(token: str, secret_key: str) -> dict[str, Any] | None:
+def decode_access_token(
+    token: str,
+    secret_key: str,
+    audience: str | None = SESSION_AUDIENCE,
+) -> dict[str, Any] | None:
     """Decode and validate a JWT access token.
 
     Args:
         token: JWT string.
         secret_key: JWT signing key.
+        audience: Expected audience claim when present on token.
 
     Returns:
         Decoded payload dict, or None if token is invalid/expired.
     """
     try:
-        payload = jwt.decode(token, secret_key, algorithms=[JWT_ALGORITHM])
-        return payload
+        payload = jwt.decode(
+            token,
+            secret_key,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_aud": False},
+        )
     except JWTError:
         return None
 
+    token_type = payload.get("typ")
+    if token_type is not None and token_type != SESSION_TOKEN_TYPE:
+        return None
 
-def get_current_user(request: Request) -> User | None:
-    """Extract current user from JWT or user-level API key, or None for anonymous.
+    if audience is not None and "aud" in payload:
+        aud_claim = payload.get("aud")
+        if isinstance(aud_claim, list):
+            if audience not in aud_claim:
+                return None
+        elif aud_claim != audience:
+            return None
 
-    Priority:
-    1. JWT from Authorization header (Bearer eyJ...)
-    2. JWT from httpOnly cookie (peekview_token)
-    3. User-level API key (X-API-Key: pv_... or Authorization: Bearer pv_...)
-    4. None (anonymous, or global API key which has no user binding)
-    """
-    auth_header = request.headers.get("Authorization", "")
-    x_api_key = request.headers.get("X-API-Key", "")
+    return payload
 
-    # 1. JWT from Authorization header (highest priority)
-    jwt_token = None
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:]
-        if _looks_like_jwt(token):
-            jwt_token = token
 
-    # 2. JWT from httpOnly cookie (if no header JWT)
-    if jwt_token is None:
-        cookie_token = request.cookies.get("peekview_token")
-        if cookie_token:
-            jwt_token = cookie_token
+def resolve_principal(request: Request) -> Credential | None:
+    """Classify and resolve the primary request credential onto request.state."""
+    credential = classify(request)
+    request.state.credential = None
+    request.state.auth_invalid = False
 
-    # Validate JWT (from header or cookie)
-    if jwt_token is not None:
+    if credential is None:
+        if has_presented_auth_material(request):
+            request.state.auth_invalid = True
+        return None
+
+    if is_external_token_kind(credential.kind):
+        resolved = resolve_external_token(request, credential)
+        request.state.credential = resolved
+        return resolved
+
+    if credential.kind is CredentialKind.SESSION_JWT:
         config = request.app.state.config
         secret_key = _load_or_generate_secret_key(config.auth.secret_key)
-        payload = decode_access_token(jwt_token, secret_key)
+        payload = decode_access_token(
+            credential.material,
+            secret_key,
+            audience=SESSION_AUDIENCE,
+        )
         if payload is not None:
             try:
                 user_id = int(payload["sub"])
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 pass
             else:
                 engine = request.app.state.engine
                 with Session(engine) as session:
                     user = session.exec(select(User).where(User.id == user_id)).first()
                     if user is not None and user.is_active:
-                        return user
+                        credential.user_id = user.id
+                        credential.user = user
+                        credential.scopes = SESSION_FULL_SCOPES
+                        request.state.credential = credential
+                        return credential
+        request.state.auth_invalid = True
+        return None
 
-    # 3. User-level API key (pv_ prefix)
-    key_value = x_api_key or (auth_header[7:] if auth_header.startswith("Bearer ") else "")
-    if key_value and key_value.startswith(API_KEY_PREFIX):
+    if credential.kind is CredentialKind.API_KEY:
         service = request.app.state.apikey_service
-        user, _api_key_obj = service.verify_api_key(key_value)
-        if user is not None:
-            return user
+        user, api_key_obj = service.verify_api_key(credential.material)
+        if user is not None and api_key_obj is not None:
+            from sqlalchemy import inspect as sa_inspect
+            from sqlalchemy.orm.exc import DetachedInstanceError
 
-    return None
+            try:
+                api_key_id = api_key_obj.id
+                scopes = getattr(api_key_obj, "scopes", None)
+            except DetachedInstanceError:
+                identity = sa_inspect(api_key_obj).identity
+                api_key_id = identity[0] if identity else None
+                scopes = None
+                if api_key_id is not None:
+                    from peekview.models import ApiKey
+
+                    with Session(request.app.state.engine) as session:
+                        fresh_key = session.get(ApiKey, api_key_id)
+                        if fresh_key is not None:
+                            scopes = getattr(fresh_key, "scopes", None)
+            credential.user_id = user.id
+            credential.user = user
+            credential.api_key_id = api_key_id
+            credential.scopes = scopes
+            request.state.credential = credential
+            return credential
+        request.state.auth_invalid = True
+        return None
+
+    if credential.kind is CredentialKind.MASTER_KEY:
+        credential.scopes = SESSION_FULL_SCOPES
+        request.state.credential = credential
+        return credential
+
+    request.state.credential = credential
+    return credential
 
 
-def require_auth(user: User | None = Depends(get_current_user)) -> User:
+def get_current_user(request: Request) -> User | None:
+    """Extract current user from request credential, or None for anonymous."""
+    credential = resolve_principal(request)
+    if credential is None:
+        return None
+    return credential.user
+
+
+def _get_request(request: Request) -> Request:
+    return request
+
+
+def require_auth(
+    user: User | None = Depends(get_current_user),
+    request: Request | None = Depends(_get_request),
+) -> User:
     """FastAPI dependency that requires authentication.
 
-    Returns 401 if user is not authenticated.
+    Returns 401 if user is not authenticated or credentials are invalid.
     """
     if user is None:
         from peekview.exceptions import AuthenticationError
 
+        if isinstance(request, Request) and getattr(request.state, "auth_invalid", False):
+            err = AuthenticationError("Invalid or expired credentials")
+            err.error_code = "UNAUTHORIZED"
+            raise err
         raise AuthenticationError("Authentication required")
     return user
 
 
-def require_admin(user: User = Depends(require_auth)) -> User:
+def require_admin(
+    user: User = Depends(require_auth),
+    request: Request | None = Depends(_get_request),
+) -> User:
     """FastAPI dependency that requires authenticated admin user.
 
     require_admin = "must be logged in AND must be admin".
-    This is distinct from get_current_user + is_admin passed to service methods:
-    - require_admin: for admin-only endpoints (e.g. GET /api/v1/admin/stats),
-      non-admin gets 403 FORBIDDEN.
-    - get_current_user + is_admin in service: for visibility filtering,
-      non-admin sees filtered results (not 403).
     """
+    if isinstance(request, Request):
+        ensure_first_party_request(request)
     if not user.is_admin:
         from peekview.exceptions import ForbiddenError
 

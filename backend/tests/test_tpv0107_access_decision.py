@@ -54,7 +54,7 @@ def _create_isolated_app(
     db_path = tmp_path / "test.db"
     cfg_kwargs: dict = {
         "storage": PeekStorage(data_dir=data_dir, db_path=db_path),
-        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False),
+        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False, base_url="http://test"),
         "auth": PeekAuth(
             captcha_enabled=False,
             allow_anonymous_create=allow_anonymous_create,
@@ -460,14 +460,26 @@ async def test_z3_n10_r11_five_resource_kinds_and_share_admin_team(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_bdd_30_scope_never_escalates_user_resource_permission(tmp_path: Path):
-    """BDD-30 (I1): User A with write scope cannot PATCH user B's private entry; can PATCH own."""
+    """BDD-30 (I1): User A with write scope cannot PATCH user B's private entry; can PATCH own.
+
+    NOTE: the first registered user is auto-promoted to admin (existing product rule,
+    see ``api/auth.py`` ``is_first_user``). BDD-30 needs A to be an ordinary user, so a
+    throwaway account is registered first to absorb the admin promotion.
+    """
     _require_attr("peekview.security.access_decision", "decide")
 
     app = _create_isolated_app(tmp_path, oauth_enabled=True)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # Absorb the "first user becomes admin" promotion so A below is non-admin.
+        await _register_user(ac, "i1seed")
+        ac.cookies.clear()
+
         a_reg = await _register_user(ac, "i1alice")
         ac.cookies.clear()
         b_reg = await _register_user(ac, "i1bob")
+        assert a_reg["user"].get("is_admin") in (False, None), (
+            "BDD-30 precondition: user A must not be admin"
+        )
 
         a_hdr = {"Authorization": f"Bearer {a_reg['access_token']}"}
         b_hdr = {"Authorization": f"Bearer {b_reg['access_token']}"}

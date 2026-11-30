@@ -19,13 +19,52 @@ from peekview.models import (
     ShareCreateResponse,
     ShareListResponse,
     ShareResponse,
+    User,
 )
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import SESSION_FULL_SCOPES, Credential, CredentialKind
+from peekview.security.grant_model import EntryShareAdapter, GrantLifecycle, GrantState
+from peekview.security.resource_policy import Resource, ResourceKind
 from peekview.services.file_service import parse_expires_in
 
 logger = logging.getLogger(__name__)
 
 MAX_SHARES_PER_ENTRY = 50
 PERMANENT_COOKIE_MAX_AGE = 8640000  # 100 days
+
+
+def _fallback_credential(
+    session: Session,
+    user_id: int | None,
+    *,
+    is_admin: bool = False,
+) -> Credential | None:
+    if user_id is None:
+        return None
+    user = session.get(User, user_id)
+    if user is None:
+        user = User(
+            id=user_id,
+            username=f"user-{user_id}",
+            password_hash="",
+            is_active=True,
+            is_admin=is_admin,
+        )
+    elif is_admin and not user.is_admin:
+        user = User(
+            id=user.id,
+            username=user.username,
+            password_hash=user.password_hash,
+            is_active=user.is_active,
+            is_admin=True,
+        )
+    return Credential(
+        kind=CredentialKind.SESSION_JWT,
+        material="",
+        user_id=user.id,
+        user=user,
+        scopes=SESSION_FULL_SCOPES,
+    )
 
 
 class ShareService:
@@ -42,14 +81,23 @@ class ShareService:
         expires_in: str = "7d",
         max_views: int | None = None,
         is_admin: bool = False,
+        credential: Credential | None = None,
     ) -> ShareCreateResponse:
+        if credential is not None:
+            raise_for_decision(decide(credential, "share", None), ResourceKind.ENTRY)
+
         with Session(self.engine) as session:
             entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
             if not entry:
                 raise NotFoundError(f"Entry not found: {slug}")
 
-            if not is_admin and entry.owner_id != current_user_id:
-                raise NotFoundError(f"Entry not found: {slug}")
+            cred = (
+                credential
+                if credential is not None
+                else _fallback_credential(session, current_user_id, is_admin=is_admin)
+            )
+            decision = decide(cred, "share", Resource.for_entry(entry))
+            raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             if entry.is_public:
                 raise ValidationError("Public entries don't need share links")
@@ -120,14 +168,23 @@ class ShareService:
         slug: str,
         current_user_id: int,
         is_admin: bool = False,
+        credential: Credential | None = None,
     ) -> ShareListResponse:
+        if credential is not None:
+            raise_for_decision(decide(credential, "share", None), ResourceKind.ENTRY)
+
         with Session(self.engine) as session:
             entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
             if not entry:
                 raise NotFoundError(f"Entry not found: {slug}")
 
-            if not is_admin and entry.owner_id != current_user_id:
-                raise NotFoundError(f"Entry not found: {slug}")
+            cred = (
+                credential
+                if credential is not None
+                else _fallback_credential(session, current_user_id, is_admin=is_admin)
+            )
+            decision = decide(cred, "share", Resource.for_entry(entry))
+            raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             shares = session.exec(
                 select(EntryShare)
@@ -160,14 +217,23 @@ class ShareService:
         current_user_id: int,
         share_ids: list[int],
         is_admin: bool = False,
+        credential: Credential | None = None,
     ) -> int:
+        if credential is not None:
+            raise_for_decision(decide(credential, "share", None), ResourceKind.ENTRY)
+
         with Session(self.engine) as session:
             entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
             if not entry:
                 raise NotFoundError(f"Entry not found: {slug}")
 
-            if not is_admin and entry.owner_id != current_user_id:
-                raise NotFoundError(f"Entry not found: {slug}")
+            cred = (
+                credential
+                if credential is not None
+                else _fallback_credential(session, current_user_id, is_admin=is_admin)
+            )
+            decision = decide(cred, "share", Resource.for_entry(entry))
+            raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             now = datetime.now(timezone.utc)
             shares_to_revoke = session.exec(
@@ -206,18 +272,7 @@ class ShareService:
             if share.entry_id != entry_id:
                 return None
 
-            now = datetime.now(timezone.utc)
-
-            if share.expires_at:
-                share_exp = (
-                    share.expires_at.replace(tzinfo=timezone.utc)
-                    if share.expires_at.tzinfo is None
-                    else share.expires_at
-                )
-                if share_exp <= now:
-                    return None
-
-            if share.max_views is not None and share.view_count >= share.max_views:
+            if GrantLifecycle.check(EntryShareAdapter(share)) != GrantState.ACTIVE:
                 return None
 
             stmt = (
@@ -236,8 +291,6 @@ class ShareService:
         entry_id: int,
         token_prefix: str,
     ) -> EntryShare | None:
-        now = datetime.now(timezone.utc)
-
         with Session(self.engine) as session:
             share = session.exec(
                 select(EntryShare).where(
@@ -250,16 +303,7 @@ class ShareService:
             if not share:
                 return None
 
-            if share.expires_at:
-                share_exp = (
-                    share.expires_at.replace(tzinfo=timezone.utc)
-                    if share.expires_at.tzinfo is None
-                    else share.expires_at
-                )
-                if share_exp <= now:
-                    return None
-
-            if share.max_views is not None and share.view_count >= share.max_views:
+            if GrantLifecycle.check(EntryShareAdapter(share)) != GrantState.ACTIVE:
                 return None
 
             return share

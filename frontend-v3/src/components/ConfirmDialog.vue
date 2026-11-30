@@ -7,6 +7,8 @@
           role="alertdialog"
           aria-labelledby="confirm-title"
           aria-describedby="confirm-desc"
+          tabindex="-1"
+          @keydown.escape="cancel"
         >
           <h3 id="confirm-title" class="confirm__title">{{ title }}</h3>
           <p id="confirm-desc" class="confirm__message">{{ message }}</p>

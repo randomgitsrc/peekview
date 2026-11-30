@@ -11,14 +11,19 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from peekview.database import get_engine
-from peekview.exceptions import ForbiddenError, NotFoundError, ValidationError
+from peekview.exceptions import NotFoundError, ValidationError
 from peekview.models import (
     API_KEY_PREFIX,
     ApiKey,
     ApiKeyCreateResponse,
     ApiKeyResponse,
+    User,
     hash_api_key,
 )
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import SESSION_FULL_SCOPES, Credential, CredentialKind
+from peekview.security.credential_limit import ALL_SCOPES
+from peekview.security.resource_policy import Resource, ResourceKind
 from peekview.services.file_service import parse_expires_in
 
 logger = logging.getLogger(__name__)
@@ -48,11 +53,23 @@ class ApiKeyService:
         user_id: int,
         name: str,
         expires_in: str | None = None,
+        scopes: list[str] | None = None,
     ) -> ApiKeyCreateResponse:
         """Create a new API key for a user.
 
         Returns the plaintext key only once. The stored hash cannot be reversed.
         """
+        scopes_str: str | None = None
+        if scopes is not None:
+            cleaned = [s.strip() for s in scopes]
+            invalid = [s for s in cleaned if s not in ALL_SCOPES]
+            if invalid:
+                raise ValidationError(
+                    f"Invalid API key scope(s): {', '.join(invalid)}. "
+                    f"Allowed scopes: {', '.join(sorted(ALL_SCOPES))}"
+                )
+            scopes_str = ",".join(dict.fromkeys(cleaned))
+
         # Check active key limit
         active_count = self.count_active_keys(user_id)
         if active_count >= MAX_ACTIVE_KEYS_PER_USER:
@@ -75,6 +92,7 @@ class ApiKeyService:
             name=name,
             key_prefix=key_prefix,
             key_hash=key_hash,
+            scopes=scopes_str,
             expires_at=expires_at,
         )
 
@@ -132,6 +150,7 @@ class ApiKeyService:
         key_id: int,
         user_id: int,
         is_admin: bool = False,
+        credential: Credential | None = None,
     ) -> None:
         """Revoke (delete) an API key. Only owner or admin can revoke."""
         with Session(self.engine) as session:
@@ -140,8 +159,42 @@ class ApiKeyService:
             if api_key is None:
                 raise NotFoundError(f"API key not found: {key_id}")
 
-            if not is_admin and api_key.user_id != user_id:
-                raise ForbiddenError("Cannot revoke another user's API key")
+            cred = credential
+            if cred is None:
+                db_user = session.get(User, user_id)
+                if db_user is not None:
+                    if is_admin and not db_user.is_admin:
+                        user_obj = User(
+                            id=db_user.id,
+                            username=db_user.username,
+                            password_hash=db_user.password_hash,
+                            is_active=db_user.is_active,
+                            is_admin=True,
+                        )
+                    else:
+                        user_obj = db_user
+                else:
+                    user_obj = User(
+                        id=user_id,
+                        username=f"user-{user_id}",
+                        password_hash="",
+                        is_active=True,
+                        is_admin=is_admin,
+                    )
+                cred = Credential(
+                    kind=CredentialKind.SESSION_JWT,
+                    material="",
+                    user_id=user_obj.id,
+                    user=user_obj,
+                    scopes=SESSION_FULL_SCOPES,
+                )
+
+            decision = decide(cred, "forbidden", Resource.for_api_key(api_key))
+            raise_for_decision(
+                decision,
+                ResourceKind.API_KEY,
+                message="Cannot revoke another user's API key",
+            )
 
             session.delete(api_key)
             session.commit()
@@ -169,8 +222,6 @@ class ApiKeyService:
 
         Returns (User, ApiKey) if valid, (None, None) if not.
         """
-        from peekview.models import User
-
         key_hash = hash_api_key(key_value)
         now = datetime.now(timezone.utc)
 
@@ -206,7 +257,10 @@ class ApiKeyService:
                 api_key.last_used_at = now.replace(tzinfo=None)
                 session.add(api_key)
 
-            # Expunge user before commit so commit's expiry doesn't detach it
+            # Flush pending update, then expunge both user and api_key before commit
+            # so commit's expiry doesn't cause DetachedInstanceError for callers.
+            session.flush()
             session.expunge(user)
+            session.expunge(api_key)
             session.commit()
             return user, api_key

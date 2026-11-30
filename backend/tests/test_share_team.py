@@ -65,7 +65,7 @@ def _make_share_token_direct(app, slug, owner_id):
 
 
 # =====================================================================
-# BDD-11: owner + admin 可建 team entry share；token 可读
+# BDD-11: owner 可建 team entry share；非成员 admin 返 404（Q16/BDD-32）；token 可读
 # =====================================================================
 
 
@@ -96,7 +96,10 @@ class TestBdd11:
             json={"expires_in": "7d"},
             headers=auth(tokens["carol"]),
         )
-        assert admin_share.status_code == 201, f"admin share create failed: {admin_share.text}"
+        assert admin_share.status_code == 404, (
+            "non-member admin share create must 404 (Q16/BDD-32), "
+            f"got {admin_share.status_code}: {admin_share.text}"
+        )
 
 
 # =====================================================================

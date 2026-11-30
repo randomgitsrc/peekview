@@ -50,7 +50,7 @@ def _create_isolated_app(
     db_path = tmp_path / "test.db"
     cfg_kwargs: dict = {
         "storage": PeekStorage(data_dir=data_dir, db_path=db_path),
-        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False),
+        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False, base_url="http://test"),
         "auth": PeekAuth(captcha_enabled=False),
     }
     if oauth_enabled:

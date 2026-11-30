@@ -377,6 +377,55 @@ class PeekMetrics(BaseSettings):
     )
 
 
+class PeekOAuth(BaseSettings):
+    """OAuth 2.1 Authorization Server configuration."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="PEEKVIEW_OAUTH__",
+        extra="ignore",
+    )
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable OAuth 2.1 Authorization Server and endpoints",
+    )
+    issuer_url: str = Field(
+        default="",
+        description="OAuth issuer URL (empty = auto-derive from server.base_url)",
+    )
+    client_registration: Literal["disabled", "dynamic"] = Field(
+        default="disabled",
+        description="Client registration mode: 'disabled' or 'dynamic'",
+    )
+    allowed_scopes: list[str] = Field(
+        default_factory=lambda: ["read", "write"],
+        description="Default allowed OAuth scopes",
+    )
+    access_token_ttl_seconds: int = Field(
+        default=3600,
+        description="OAuth access token TTL in seconds (default 1 hour)",
+    )
+    refresh_token_ttl_seconds: int = Field(
+        default=2_592_000,
+        description="OAuth refresh token TTL in seconds (default 30 days)",
+    )
+    allow_public_clients: bool = Field(
+        default=False,
+        description="Allow public OAuth clients (token_endpoint_auth_method='none') with PKCE",
+    )
+    signing_secret: str = Field(
+        default="",
+        description="Dedicated OAuth signing secret (empty = reuse auth.secret_key)",
+    )
+
+    @field_validator("access_token_ttl_seconds", "refresh_token_ttl_seconds")
+    @classmethod
+    def validate_positive_ttl(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("Token TTL must be positive")
+        return v
+
+
 class PeekConfig(BaseSettings):
     """Main configuration class.
 
@@ -408,6 +457,7 @@ class PeekConfig(BaseSettings):
     auth: PeekAuth = Field(default_factory=PeekAuth)
     diagram: PeekDiagram = Field(default_factory=PeekDiagram)
     metrics: PeekMetrics = Field(default_factory=PeekMetrics)
+    oauth: PeekOAuth = Field(default_factory=PeekOAuth)
     debug_mode: bool = Field(
         default=False,
         description="Debug mode: isolates storage to /tmp/peekview-debug/ to protect production data",

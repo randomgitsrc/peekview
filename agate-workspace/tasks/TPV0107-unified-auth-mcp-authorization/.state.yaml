@@ -1,5 +1,5 @@
 task_id: TPV0107
-phase: P3
+phase: P4
 retries: {}
 meta:
   priority: high
@@ -67,7 +67,9 @@ history:
 - phase: P3
   action: gate-passed
   ts: '2026-11-29T12:15:00+00:00'
-  note: P3 完成（按 3 包并行写红灯 + p3-test-lead 汇总生成唯一 P3-test-cases.md，覆盖 BDD-1..45 100% 映射及 P2-review.md §4 全部 8 项交接要点）。
-    Backend 8 个 test_tpv0107_*.py 共 55 用例（55 failed / 0 error / 0 Traceback，采用 importlib.util.find_spec 规避 A 类加载误判，check-platform-assumptions.py 0 命中）；
-    Frontend 新建 3 个 Vitest（19 failed）+ 1 个 Playwright E2E（tpv0107-auth-oauth.spec.ts 16 tests，双视口 + 清理钩子 + DOM 度量）；
-    MCP 新建 tpv0107_oauth.test.ts（16 failed）。主 Agent 亲跑 check-tdd-red.py exit 0、check-gate.py P3 exit 2。
+  note: P3 完成（按 3 包并行写红灯 + p3-test-lead 汇总生成唯一 P3-test-cases.md，覆盖 BDD-1..45 100%
+    映射及 P2-review.md §4 全部 8 项交接要点）。 Backend 8 个 test_tpv0107_*.py 共 55 用例（55 failed
+    / 0 error / 0 Traceback，采用 importlib.util.find_spec 规避 A 类加载误判，check-platform-assumptions.py
+    0 命中）； Frontend 新建 3 个 Vitest（19 failed）+ 1 个 Playwright E2E（tpv0107-auth-oauth.spec.ts
+    16 tests，双视口 + 清理钩子 + DOM 度量）； MCP 新建 tpv0107_oauth.test.ts（16 failed）。主 Agent
+    亲跑 check-tdd-red.py exit 0、check-gate.py P3 exit 2。

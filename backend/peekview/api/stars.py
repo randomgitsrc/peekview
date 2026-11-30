@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 
+from peekview.api._shared import _user_or_master_credential
 from peekview.api.rate_limit import entries_rate_limit, limiter
 from peekview.auth import require_auth
 from peekview.models import StarBatchRemoveRequest, User
@@ -26,6 +27,7 @@ async def list_my_stars(
         page=page,
         per_page=per_page,
         star_filter=filter,
+        credential=_user_or_master_credential(request, current_user),
     )
 
 
@@ -37,5 +39,9 @@ async def remove_stars(
     current_user: User = Depends(require_auth),
 ):
     """Batch-remove stars by entry_ids (also clears orphaned tombstones)."""
-    removed = request.app.state.star_service.unstar_batch(current_user.id, body.entry_ids)
+    removed = request.app.state.star_service.unstar_batch(
+        current_user.id,
+        body.entry_ids,
+        credential=_user_or_master_credential(request, current_user),
+    )
     return {"removed": removed}

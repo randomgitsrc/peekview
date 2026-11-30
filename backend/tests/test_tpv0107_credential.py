@@ -88,7 +88,7 @@ def _create_isolated_app(tmp_path: Path, *, server_api_key: str = "", oauth_enab
     db_path = tmp_path / "test.db"
     cfg_kwargs: dict = {
         "storage": PeekStorage(data_dir=data_dir, db_path=db_path),
-        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False),
+        "server": PeekServer(api_key=server_api_key, rate_limit_enabled=False, base_url="http://test"),
         "auth": PeekAuth(captcha_enabled=False),
     }
     if oauth_enabled:
@@ -307,6 +307,10 @@ async def test_bdd_8_anonymous_endpoints_unchanged_with_invalid_credentials(tmp_
             headers=hdr,
         )
         assert priv.status_code == 201
+
+        # `_register_user` leaves the session cookie on the client, so an
+        # "anonymous" request would silently be authenticated. Clear it first.
+        ac.cookies.clear()
 
         for path, expected in [
             ("/api/v1/entries", 200),

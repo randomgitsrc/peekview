@@ -28,6 +28,11 @@ export interface MergedConfig {
   pathNamespaces: Record<string, Record<string, string>>;
   configSource: 'file' | 'env' | 'default';
   configPath: string | null;
+  oauthEnabled?: boolean;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
+  oauthRefreshToken?: string;
+  oauthIssuerUrl?: string;
 }
 
 export function mergeConfig(fileConfig: ConfigFileData | null, env: NodeJS.ProcessEnv, configFilePath?: string): MergedConfig {
@@ -101,6 +106,15 @@ export function mergeConfig(fileConfig: ConfigFileData | null, env: NodeJS.Proce
     env.MCP_TRUST_ALL_PATHS ?? fileConfig?.server?.trust_all_paths ?? false
   );
 
+  // OAuth - env > file > default false
+  const oauthEnabled = parseBool(
+    env.MCP_OAUTH_ENABLED ?? fileConfig?.oauth?.enabled ?? false
+  );
+  const oauthClientId = env.MCP_OAUTH_CLIENT_ID ?? fileConfig?.oauth?.client_id;
+  const oauthClientSecret = env.MCP_OAUTH_CLIENT_SECRET ?? fileConfig?.oauth?.client_secret;
+  const oauthRefreshToken = env.MCP_OAUTH_REFRESH_TOKEN ?? fileConfig?.oauth?.refresh_token;
+  const oauthIssuerUrl = env.MCP_OAUTH_ISSUER_URL ?? fileConfig?.oauth?.issuer_url;
+
   // local 模式 warning
   if (mode === 'local') {
     if (trustAllPaths) {
@@ -144,6 +158,11 @@ export function mergeConfig(fileConfig: ConfigFileData | null, env: NodeJS.Proce
     pathNamespaces,
     configSource,
     configPath,
+    oauthEnabled,
+    ...(oauthClientId ? { oauthClientId } : {}),
+    ...(oauthClientSecret ? { oauthClientSecret } : {}),
+    ...(oauthRefreshToken ? { oauthRefreshToken } : {}),
+    ...(oauthIssuerUrl ? { oauthIssuerUrl: oauthIssuerUrl.replace(/\/$/, '') } : {}),
     ...(apiKey ? { apiKey } : {}),
   };
 

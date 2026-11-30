@@ -254,7 +254,12 @@ class TestListEntries:
 class TestUpdateEntry:
     def test_update_summary(self, entry_service):
         entry_service.create_entry(summary="Original", slug="update-me")
-        result = entry_service.update_entry("update-me", summary="Updated")
+        # TPV0107: ownerless entries are no longer writable without a credential
+        # (the old `None != None` comparison silently allowed it). These service-level
+        # tests exercise CLI/local semantics, hence is_api_key_auth=True.
+        result = entry_service.update_entry(
+            "update-me", summary="Updated", is_api_key_auth=True
+        )
         assert result.summary == "Updated"
 
     def test_update_deletes_removed_file_records(self, entry_service):
@@ -267,7 +272,9 @@ class TestUpdateEntry:
         full_entry = entry_service.get_entry("with-files")
         file_id = full_entry.files[0].id if full_entry.files else None
         if file_id:
-            entry_service.update_entry("with-files", remove_file_ids=[file_id])
+            entry_service.update_entry(
+                "with-files", remove_file_ids=[file_id], is_api_key_auth=True
+            )
             updated = entry_service.get_entry("with-files")
             assert len(updated.files) == 0
 
@@ -289,7 +296,9 @@ class TestUpdateEntry:
             assert disk_path.exists()
 
             # Remove file via update
-            entry_service.update_entry("disk-del", remove_file_ids=[file_id])
+            entry_service.update_entry(
+                "disk-del", remove_file_ids=[file_id], is_api_key_auth=True
+            )
 
             # Verify file is gone from disk
             assert not disk_path.exists()

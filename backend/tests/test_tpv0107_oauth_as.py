@@ -14,6 +14,7 @@ import hashlib
 import importlib
 import importlib.util
 import socket
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -54,7 +55,7 @@ def _create_isolated_app(
     db_path = tmp_path / "test.db"
     cfg_kwargs: dict = {
         "storage": PeekStorage(data_dir=data_dir, db_path=db_path),
-        "server": PeekServer(rate_limit_enabled=False),
+        "server": PeekServer(rate_limit_enabled=False, base_url="http://test"),
         "auth": PeekAuth(captcha_enabled=False),
     }
     if oauth_enabled:
@@ -358,7 +359,19 @@ async def test_bdd_23_tampered_aud_iss_scope_and_empty_scope_rejected(tmp_path: 
         exp = now + timedelta(hours=1)
 
         def _mint(grant_scopes: str | None, tok_scope: str, aud: str, iss: str) -> str:
-            raw = f"at_{jose_jwt.encode({'sub': str(uid), 'aud': aud, 'iss': iss, 'iat': now, 'exp': exp, 'scope': tok_scope}, secret, algorithm='HS256')}"
+            # A unique `jti` keeps `token_hash` distinct: `""` and `None` grant scopes
+            # both yield an empty `scope` claim, which would otherwise produce
+            # byte-identical tokens and violate the token_hash UNIQUE constraint.
+            payload = {
+                "sub": str(uid),
+                "aud": aud,
+                "iss": iss,
+                "iat": now,
+                "exp": exp,
+                "scope": tok_scope,
+                "jti": uuid.uuid4().hex,
+            }
+            raw = f"at_{jose_jwt.encode(payload, secret, algorithm='HS256')}"
             with Session(app.state.engine) as s:
                 c = s.exec(
                     select(oauth_client_cls).where(oauth_client_cls.client_id == "c23")
@@ -428,10 +441,15 @@ def test_bdd_24_26_27_oauth_disabled_default_and_single_app_adapter(tmp_path: Pa
     app_off = _create_isolated_app(tmp_path / "off", oauth_enabled=False)
     assert app_off.state.config.oauth.enabled is False
     assert getattr(app_off.state, "oauth_service", None) is None
+    # Exclude FastAPI's built-in Swagger helper route (`/docs/oauth2-redirect`),
+    # which exists on every FastAPI app and is unrelated to this AS.
     oauth_routes_off = [
         getattr(r, "path", "")
         for r in app_off.routes
-        if "oauth" in getattr(r, "path", "") or ".well-known" in getattr(r, "path", "")
+        if (
+            ("oauth" in getattr(r, "path", "") or ".well-known" in getattr(r, "path", ""))
+            and getattr(r, "path", "") != "/docs/oauth2-redirect"
+        )
     ]
     assert oauth_routes_off == []
     with app_off.state.engine.connect() as conn:

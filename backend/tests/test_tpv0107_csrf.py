@@ -48,7 +48,14 @@ def _create_isolated_app(tmp_path: Path):
     peek_oauth_cls = _require_attr("peekview.config", "PeekOAuth")
     config = PeekConfig(
         storage=PeekStorage(data_dir=data_dir, db_path=db_path),
-        server=PeekServer(rate_limit_enabled=False, cors_origins=["http://test"]),
+        # Consent-origin verification trusts ONLY deployment config (never the
+        # request's Host header), so the test app must declare its own base_url.
+        # `cors_origins` is deliberately NOT a trusted same-origin source.
+        server=PeekServer(
+            rate_limit_enabled=False,
+            base_url="http://test",
+            cors_origins=["http://test"],
+        ),
         auth=PeekAuth(captcha_enabled=False),
         oauth=peek_oauth_cls(enabled=True, allow_public_clients=True),
     )
@@ -273,3 +280,296 @@ async def test_bdd_45_rejects_cross_origin_and_cross_referer_even_with_cookie_an
             headers={"X-CSRF-Token": ctx["csrf_token"], "Origin": "http://test"},
         )
         assert r_same_origin.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bdd_45_same_origin_basis_is_deployment_config_not_request_host(
+    tmp_path: Path,
+):
+    """BDD-45 (security review high-1): the consent origin allowlist must come from
+    deployment configuration only.
+
+    A request must not be able to certify its own origin by spoofing `Host`: with
+    `Origin=evil.example` + `Host=evil.example` the old implementation added the
+    attacker's host to the allowlist and returned 200 (issuing a real grant).
+    `cors_origins` entries are likewise NOT trusted same-origin sources — that
+    setting answers "which foreign origins may read responses", not "who is us".
+    """
+    _require_attr("peekview.oauth.csrf", "verify_consent_csrf")
+    oauth_grant_cls = _require_attr("peekview.models", "OAuthGrant")
+
+    # The test app configures base_url="http://test" and cors_origins=["http://test"].
+    app = _create_isolated_app(tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        user_jwt, _ = await _setup_user_and_client(ac, "bdd45host")
+        ac.cookies.clear()
+
+        ctx = await _fetch_consent_context(ac, user_jwt, state="s45-host")
+
+        # 1) Self-certification via a spoofed Host must be rejected.
+        r_spoofed_host = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            json={"decision": "approve", "client_id": "mcp-csrf", "state": "s45-host"},
+            cookies={"peekview_token": user_jwt},
+            headers={
+                "X-CSRF-Token": ctx["csrf_token"],
+                "Origin": "https://evil.example",
+                "Host": "evil.example",
+            },
+        )
+        assert r_spoofed_host.status_code == 403, (
+            "a request-controlled Host header must not authorize its own Origin"
+        )
+
+        # 2) An origin that merely appears in the CORS allowlist is not "us".
+        r_cors_origin = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            json={"decision": "approve", "client_id": "mcp-csrf", "state": "s45-host"},
+            cookies={"peekview_token": user_jwt},
+            headers={
+                "X-CSRF-Token": ctx["csrf_token"],
+                "Origin": "http://localhost:5173",
+            },
+        )
+        assert r_cors_origin.status_code == 403, (
+            "cors_origins must not be treated as a trusted same-origin source"
+        )
+
+        with Session(app.state.engine) as session:
+            assert session.exec(select(oauth_grant_cls)).all() == []
+
+        # 3) Reverse control: the configured same origin still works.
+        ctx2 = await _fetch_consent_context(ac, user_jwt, state="s45-host-ok")
+        r_ok = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            json={"decision": "approve", "client_id": "mcp-csrf", "state": "s45-host-ok"},
+            cookies={"peekview_token": user_jwt},
+            headers={"X-CSRF-Token": ctx2["csrf_token"], "Origin": "http://test"},
+        )
+        assert r_ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bdd_45_oauth_endpoints_are_rate_limited(
+    monkeypatch, test_config, tmp_path: Path
+):
+    """BDD-45 (security review high-2): the AS surface must be rate limited.
+
+    `/oauth/token` is reachable without a session and does DB work per call, so a
+    missing limit is a DoS lever. Before the fix, `main.py` set
+    `limiter.default_limits = [...]`, which slowapi ignores (global limits live in
+    the private `_default_limits`, populated only via the constructor) — leaving
+    every OAuth route unlimited.
+
+    Config is injected through the environment (the project's existing
+    rate-limit test idiom) because `create_app` re-loads a fresh `PeekConfig` from
+    env/file and would otherwise discard a passed-in config object.
+    """
+    from peekview.api.rate_limit import set_oauth_token_rate_limit
+
+    monkeypatch.setenv("PEEKVIEW_SERVER__RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("PEEKVIEW_SERVER__BASE_URL", "http://test")
+    monkeypatch.setenv("PEEKVIEW_SERVER__RATE_LIMIT_PER_MINUTE", "2")
+    monkeypatch.setenv("PEEKVIEW_OAUTH__ENABLED", "true")
+    monkeypatch.setenv("PEEKVIEW_OAUTH__ALLOW_PUBLIC_CLIENTS", "true")
+
+    set_oauth_token_rate_limit("2/minute")
+    try:
+        app = create_app(
+            data_dir=test_config.data_dir,
+            db_path=test_config.db_path,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            codes = []
+            for _ in range(8):
+                r = await ac.post(
+                    "/oauth/token",
+                    data={"grant_type": "authorization_code", "code": "bogus"},
+                )
+                codes.append(r.status_code)
+            assert 429 in codes, f"/oauth/token must be rate limited, got {codes}"
+    finally:
+        set_oauth_token_rate_limit("30/minute")
+
+
+@pytest.mark.asyncio
+async def test_bdd_42_pending_housedy_cleanup_must_not_drop_other_users_live_codes(
+    tmp_path: Path,
+):
+    """Regression (security review high-3): row hygiene must not drop live auth codes.
+
+    An *approved but not yet exchanged* authorization code is stored on the same
+    `OAuthConsentPending` row, and its CSRF token is already consumed at approval
+    time (`consumed_at` set, `expires_at` moved to the code TTL). A cleanup
+    predicate keyed on `consumed_at` therefore deletes other users' redeemable
+    codes whenever anybody merely opens a consent page — cross-user, unprivileged,
+    on the normal UI path. The predicate must key on `code_used_at` instead.
+    """
+    _require_attr("peekview.oauth.csrf", "verify_consent_csrf")
+
+    app = _create_isolated_app(tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # Only the first registered user is admin (product rule), so create the
+        # client once and register the bystander as an ordinary user.
+        victim_jwt, _ = await _setup_user_and_client(ac, "hygv")
+        ac.cookies.clear()
+        bystander_reg = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "hygb", "password": "testpass123"},
+        )
+        assert bystander_reg.status_code == 201
+        bystander_jwt = bystander_reg.json()["access_token"]
+        ac.cookies.clear()
+
+        # Victim approves -> authorization code issued, not yet exchanged.
+        v_ctx = await _fetch_consent_context(ac, victim_jwt, state="hyg-v")
+        approve = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            json={"decision": "approve", "client_id": "mcp-csrf", "state": "hyg-v"},
+            cookies={"peekview_token": victim_jwt},
+            headers={"X-CSRF-Token": v_ctx["csrf_token"], "Origin": "http://test"},
+        )
+        assert approve.status_code == 200
+        code = parse_qs(urlparse(approve.json()["redirect_to"]).query)["code"][0]
+
+        # A different, unprivileged user just opens the consent page.
+        await _fetch_consent_context(ac, bystander_jwt, state="hyg-b")
+
+        # The victim's code must still be redeemable.
+        tok = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "http://127.0.0.1:8889/callback",
+                "client_id": "mcp-csrf",
+                "code_verifier": "csrf-pkce-verifier-012345678901234567890123456789",
+            },
+        )
+        assert tok.status_code == 200, (
+            "another user opening a consent page must not invalidate a live "
+            f"authorization code (got {tok.status_code}: {tok.text[:200]})"
+        )
+
+
+@pytest.mark.asyncio
+async def test_oauth_introspect_endpoint_is_first_party_only(tmp_path: Path):
+    """`POST /api/v1/auth/oauth/introspect` (security/eng review): the MCP server
+    validates client tokens here without ever forwarding them as Bearer.
+
+    Contract:
+      * caller must be first-party (`pv_` key or session JWT) — an `at_` caller is 403;
+      * the token under inspection travels in the BODY, never in `Authorization`;
+      * an inactive/unknown token yields `active: false` (not an error ⇒ no oracle);
+      * an active token yields identity + scopes.
+    """
+    _require_attr("peekview.oauth.csrf", "verify_consent_csrf")
+
+    app = _create_isolated_app(tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        user_jwt, _uid = await _setup_user_and_client(ac, "introspecter")
+
+        # First-party API key caller (this is what MCP is expected to use).
+        k = await ac.post(
+            "/api/v1/apikeys",
+            json={"name": "mcp-introspector"},
+            headers={"Authorization": f"Bearer {user_jwt}"},
+        )
+        assert k.status_code == 201
+        pv_key = k.json()["key"]
+
+        # 1) unauthenticated -> 401 (clear the registration cookie first: the
+        # client carries a session cookie after `_setup_user_and_client`)
+        ac.cookies.clear()
+        r_anon = await ac.post("/api/v1/auth/oauth/introspect", json={"token": "at_x"})
+        assert r_anon.status_code == 401
+
+        # 2) OAuth token as caller -> 403 (first-party only)
+        r_oauth_caller = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            json={"token": "at_x"},
+            headers={"Authorization": "Bearer at_some_oauth_token"},
+        )
+        assert r_oauth_caller.status_code in (401, 403)
+
+        # 3) unknown token -> active:false, no error, no 5xx
+        r_unknown = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            json={"token": "at_never_issued"},
+            headers={"Authorization": f"Bearer {pv_key}"},
+        )
+        assert r_unknown.status_code == 200
+        assert r_unknown.json() == {
+            "active": False,
+            "user_id": None,
+            "username": None,
+            "scopes": [],
+        }
+
+        # 4) real token -> active:true with identity and scopes
+        from tests.test_tpv0107_access_decision import _issue_oauth_token
+
+        real = _issue_oauth_token(app, user_id=_uid, scopes=["read", "write"])
+        r_real = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            json={"token": real},
+            headers={"Authorization": f"Bearer {pv_key}"},
+        )
+        assert r_real.status_code == 200
+        body = r_real.json()
+        assert body["active"] is True
+        assert body["username"] == "introspecter"
+        assert set(body["scopes"]) == {"read", "write"}
+
+
+@pytest.mark.asyncio
+async def test_oauth_introspect_requires_full_scope_api_key(tmp_path: Path):
+    """The introspection caller key must carry ALL_SCOPES.
+
+    `credential_limit` treats the introspection endpoint as a `forbidden` action,
+    and for `API_KEY` credentials that requires the scope set to equal the full
+    four-scope set. A "least privilege" read-only key is therefore rejected with
+    403 — which, if operators follow the instinct of narrowing the key, silently
+    breaks OAuth mode. This test pins the real behaviour so the deployment doc's
+    warning stays true.
+    """
+    _require_attr("peekview.oauth.csrf", "verify_consent_csrf")
+
+    app = _create_isolated_app(tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        user_jwt, _uid = await _setup_user_and_client(ac, "scopekey")
+
+        read_only = await ac.post(
+            "/api/v1/apikeys",
+            json={"name": "read-only", "scopes": ["read"]},
+            headers={"Authorization": f"Bearer {user_jwt}"},
+        )
+        assert read_only.status_code == 201, read_only.text
+        read_only_key = read_only.json()["key"]
+
+        r_read_only = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            json={"token": "at_x"},
+            headers={"Authorization": f"Bearer {read_only_key}"},
+        )
+        assert r_read_only.status_code == 403, (
+            "a read-only API key must NOT be able to call introspection "
+            f"(got {r_read_only.status_code}: {r_read_only.text[:160]})"
+        )
+
+        # Sanity: a full-privilege key (scopes omitted = legacy full) does work.
+        full = await ac.post(
+            "/api/v1/apikeys",
+            json={"name": "full"},
+            headers={"Authorization": f"Bearer {user_jwt}"},
+        )
+        assert full.status_code == 201
+        r_full = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            json={"token": "at_x"},
+            headers={"Authorization": f"Bearer {full.json()['key']}"},
+        )
+        assert r_full.status_code == 200
+        assert r_full.json()["active"] is False
