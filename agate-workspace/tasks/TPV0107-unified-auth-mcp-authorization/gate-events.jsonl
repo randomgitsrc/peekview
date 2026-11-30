@@ -12,3 +12,7 @@
 {"cmd":"check-gate.py P3","event":"gate_run","exit":2,"phase":"P3","prev_hash":"a486e2b14c59fb281b6a588833eae08cfdb6eb7adce6ca9de4b8a947fa0b8f95","runner":"pre-commit","ts":"2026-11-29T04:13:27.072486Z"}
 {"event":"state_transition","from":"P3","phase":"P4","prev_hash":"f007c0b8647be1ce038738a6e2e601cb65a62805be15dfb5e2e23f5b67b7f45e","to":"P4","ts":"2026-11-30T06:24:53.777796Z"}
 {"cmd":"check-gate.py P4","event":"gate_run","exit":0,"phase":"P4","prev_hash":"b0b5a9ec0c7eb07173c35e48f16e667ba9012582ca14db79d6ee72fb0798bcbd","runner":"pre-commit","ts":"2026-11-30T06:24:54.830959Z"}
+{"event":"state_transition","from":"P4","phase":"P5","prev_hash":"98af3844fd3d5dc29c378bca27fd283755cd3b9bcc16be4d7880689cdfcbb46d","to":"P5","ts":"2026-11-30T07:10:15.046923Z"}
+{"cmd":"check-gate.py P5","event":"gate_run","exit":2,"phase":"P5","prev_hash":"9e54d5f0345decae3dadb9d80b1a43b2a40b58d6c3b7bec593e7f3e4af234ab5","runner":"pre-commit","ts":"2026-11-30T07:10:15.281572Z"}
+{"event":"state_transition","from":"P4","phase":"P5","prev_hash":"ab6b74ac0771edb8f7f928f08d59358d8abed55f3fe90e1c5a09ef673ece8d1f","to":"P5","ts":"2026-11-30T07:10:57.789811Z"}
+{"cmd":"check-gate.py P5","event":"gate_run","exit":2,"phase":"P5","prev_hash":"0622d3bb8669e6b331b365e5409f86b3ec0bedf0410e12083933b422c62eaa72","runner":"pre-commit","ts":"2026-11-30T07:10:58.030661Z"}
