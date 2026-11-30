@@ -16,3 +16,8 @@
 {"cmd":"check-gate.py P5","event":"gate_run","exit":2,"phase":"P5","prev_hash":"9e54d5f0345decae3dadb9d80b1a43b2a40b58d6c3b7bec593e7f3e4af234ab5","runner":"pre-commit","ts":"2026-11-30T07:10:15.281572Z"}
 {"event":"state_transition","from":"P4","phase":"P5","prev_hash":"ab6b74ac0771edb8f7f928f08d59358d8abed55f3fe90e1c5a09ef673ece8d1f","to":"P5","ts":"2026-11-30T07:10:57.789811Z"}
 {"cmd":"check-gate.py P5","event":"gate_run","exit":2,"phase":"P5","prev_hash":"0622d3bb8669e6b331b365e5409f86b3ec0bedf0410e12083933b422c62eaa72","runner":"pre-commit","ts":"2026-11-30T07:10:58.030661Z"}
+{"event":"state_transition","from":"P5","phase":"P6","prev_hash":"e04dedecf818d6e5e34799a87b75c177ba38b9b5e46d998ba21078166f39485d","to":"P6","ts":"2026-11-30T17:43:15.584334Z"}
+{"cmd":"check-gate.py P6","event":"gate_run","exit":2,"phase":"P6","prev_hash":"c66c6c228c0c55a92817ffdcdac0a81d03c7a91d15aad4559b40e64149679ab4","runner":"pre-commit","ts":"2026-11-30T17:43:16.644882Z"}
+{"criteria_passed":45,"criteria_total":45,"event":"judge_verdict","partial":false,"phase":"P6.5","prev_hash":"be61210f218fe75b3c7931cc080060930bea2523f3deb4ae453d9b7528c0b5cd","ts":"2026-11-30T17:43:16.770840Z","verdict":"passed","verdict_hash":"a4f65813db1fdd110228b79941c0337d621cc561b2f257996aab5bf8c3b525f1"}
+{"event":"state_transition","from":"P5","phase":"P6","prev_hash":"9911f028d96a9ccf1549758973c839de2872418fffacd5fab2a3891c9ba78f3c","to":"P6","ts":"2026-11-30T17:43:24.996717Z"}
+{"cmd":"check-gate.py P6","event":"gate_run","exit":2,"phase":"P6","prev_hash":"c335699d40164120a7ab036a0918e421bd594ffef7aeb678c3ef9b8bc35d36e5","runner":"pre-commit","ts":"2026-11-30T17:43:26.049279Z"}
