@@ -31,9 +31,33 @@ from peekview.models import (
     TombstoneResponse,
     User,
 )
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import SESSION_FULL_SCOPES, Credential, CredentialKind
 from peekview.services.team_membership import team_membership_exists, team_owner_exists
 
 logger = logging.getLogger(__name__)
+
+
+def _fallback_credential(session, user_id: int | None) -> Credential | None:
+    """Session-equivalent credential for internal callers that pass no credential."""
+    if user_id is None:
+        return None
+    user = session.get(User, user_id)
+    if user is None:
+        user = User(
+            id=user_id,
+            username=f"user-{user_id}",
+            password_hash="",
+            is_active=True,
+            is_admin=False,
+        )
+    return Credential(
+        kind=CredentialKind.SESSION_JWT,
+        material="",
+        user_id=user.id,
+        user=user,
+        scopes=SESSION_FULL_SCOPES,
+    )
 
 
 def _naive_utc(dt: datetime) -> datetime:
@@ -200,11 +224,18 @@ class StarService:
                 already_starred=False,
             )
 
-    def unstar_batch(self, user_id: int, entry_ids: list[int]) -> int:
+    def unstar_batch(
+        self,
+        user_id: int,
+        entry_ids: list[int],
+        credential: Credential | None = None,
+    ) -> int:
         """Batch-remove stars for a user; cleans up tombstones with no refs."""
-        if not entry_ids:
-            return 0
         with Session(self.engine) as session:
+            cred = credential or _fallback_credential(session, user_id)
+            raise_for_decision(decide(cred, "write", None))
+            if not entry_ids:
+                return 0
             stars = session.exec(
                 select(EntryStar).where(
                     EntryStar.user_id == user_id,
@@ -248,6 +279,7 @@ class StarService:
         page: int = 1,
         per_page: int = 20,
         star_filter: str = "all",
+        credential: Credential | None = None,
     ) -> StarListResponse:
         """List the user's stars: live entries + tombstone cards.
 
@@ -260,6 +292,8 @@ class StarService:
         offset = (page - 1) * per_page
 
         with Session(self.engine) as session:
+            cred = credential or _fallback_credential(session, user_id)
+            raise_for_decision(decide(cred, "read", None))
             all_stars = session.exec(
                 select(EntryStar)
                 .where(EntryStar.user_id == user_id)

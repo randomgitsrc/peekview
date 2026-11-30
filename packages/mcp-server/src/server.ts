@@ -1,5 +1,5 @@
 /**
- * MCP Server with Streamable HTTP transport and user token passthrough
+ * MCP Server with Streamable HTTP transport and OAuth/API-key auth
  */
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -15,6 +15,7 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { PeekViewClient } from './client.js';
+import { classifyAuthorizationHeader } from './credential.js';
 import type { ServerConfig, SessionContext, ToolDefinition } from './types.js';
 import { toSDKResult } from './types.js';
 
@@ -94,24 +95,67 @@ const sessionContext = new AsyncLocalStorage<SessionContext>();
 
 async function authenticate(
   req: express.Request,
-  client: PeekViewClient
+  client: PeekViewClient,
+  oauthEnabled: boolean,
 ): Promise<
   { ok: true; userId: number; username: string; userToken: string }
   | { ok: false; status: number; error: string }
 > {
-  const authHeader = req.headers.authorization?.replace('Bearer ', '') ?? '';
+  const classified = classifyAuthorizationHeader(req.headers.authorization);
 
-  if (!authHeader.startsWith('pv_')) {
-    return { ok: false, status: 401, error: 'Only PeekView API Key (pv_ prefix) is supported' };
+  if (!oauthEnabled) {
+    if (!classified || classified.kind !== 'API_KEY') {
+      return { ok: false, status: 401, error: 'Only PeekView API Key (pv_ prefix) is supported' };
+    }
+
+    try {
+      const userInfo = await client.validateToken(classified.token);
+      if (!userInfo) {
+        return { ok: false, status: 401, error: 'Invalid or expired API Key' };
+      }
+      return { ok: true, userId: userInfo.id, username: userInfo.username, userToken: classified.token };
+    } catch {
+      logger.warn('PeekView unreachable during auth');
+      return { ok: false, status: 503, error: 'PeekView unreachable, please try again later' };
+    }
+  }
+
+  if (!classified) {
+    return { ok: false, status: 401, error: 'Missing or invalid Bearer token' };
+  }
+
+  if (classified.kind === 'SESSION_JWT') {
+    return { ok: false, status: 401, error: 'Session JWT is not accepted; use OAuth access token or API Key' };
   }
 
   try {
-    const userInfo = await client.validateToken(authHeader);
-    if (!userInfo) {
-      return { ok: false, status: 401, error: 'Invalid or expired API Key' };
+    if (classified.kind === 'API_KEY') {
+      const userInfo = await client.validateToken(classified.token);
+      if (!userInfo) {
+        return { ok: false, status: 401, error: 'Invalid or expired API Key' };
+      }
+      return { ok: true, userId: userInfo.id, username: userInfo.username, userToken: classified.token };
     }
-    return { ok: true, userId: userInfo.id, username: userInfo.username, userToken: authHeader };
-  } catch {
+
+    const oauthAuth = await client.authenticateOAuthToken(classified.token);
+    if (!oauthAuth) {
+      return { ok: false, status: 401, error: 'Invalid or expired OAuth access token' };
+    }
+    return {
+      ok: true,
+      userId: oauthAuth.id,
+      username: oauthAuth.username,
+      userToken: oauthAuth.downstreamToken,
+    };
+  } catch (e) {
+    // Distinguish "this server is misconfigured" from "the backend is down":
+    // reporting a missing PEEKVIEW_API_KEY as 503 would send operators chasing
+    // an outage that does not exist.
+    const message = e instanceof Error ? e.message : String(e);
+    if (/PEEKVIEW_API_KEY/.test(message)) {
+      logger.error({ err: message }, 'MCP OAuth misconfigured: missing introspection key');
+      return { ok: false, status: 500, error: `MCP OAuth misconfigured: ${message}` };
+    }
     logger.warn('PeekView unreachable during auth');
     return { ok: false, status: 503, error: 'PeekView unreachable, please try again later' };
   }
@@ -145,13 +189,14 @@ export function createExpressApp(
   client: PeekViewClient
 ): express.Application {
   const app = express();
+  const oauthEnabled = config.oauthEnabled === true;
 
   const corsOrigins = process.env.MCP_CORS_ORIGINS?.split(',') || config.corsOrigins;
   app.use(cors({
     origin: corsOrigins,
     methods: ['GET', 'POST', 'DELETE'],
     allowedHeaders: ['Authorization', 'Content-Type', 'mcp-session-id', 'X-Peekview-Namespace'],
-    exposedHeaders: ['mcp-session-id'],
+    exposedHeaders: ['mcp-session-id', 'WWW-Authenticate'],
   }));
 
   app.use(express.json());
@@ -160,6 +205,19 @@ export function createExpressApp(
     logger.info({ method: req.method, path: req.path }, 'request');
     next();
   });
+
+  if (oauthEnabled) {
+    app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+      const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
+      const authServer = (config.oauthIssuerUrl || config.peekviewUrl).replace(/\/$/, '');
+      res.json({
+        resource: `${resourceBase}/mcp`,
+        authorization_servers: [authServer],
+        bearer_methods_supported: ['header'],
+        scopes_supported: ['read', 'write', 'delete'],
+      });
+    });
+  }
 
   app.post('/mcp', async (req, res) => {
     // Origin check (DNS rebinding protection)
@@ -170,8 +228,15 @@ export function createExpressApp(
     }
 
     // Stateless mode: authenticate on every request
-    const auth = await authenticate(req, client);
+    const auth = await authenticate(req, client, oauthEnabled);
     if (!auth.ok) {
+      if (oauthEnabled && auth.status === 401) {
+        const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
+        res.setHeader(
+          'WWW-Authenticate',
+          `Bearer resource_metadata="${resourceBase}/.well-known/oauth-protected-resource"`,
+        );
+      }
       res.status(auth.status).json({ error: auth.error });
       return;
     }

@@ -40,6 +40,9 @@ from peekview.models import (
     TeamRef,
     User,
 )
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import SESSION_FULL_SCOPES, Credential, CredentialKind
+from peekview.security.resource_policy import Resource, ResourceKind
 from peekview.services.file_service import (
     decode_base64_content,
     parse_expires_in,
@@ -86,19 +89,55 @@ def team_visible_expr(user_id: int):
     )
 
 
+def _fallback_credential(
+    session: Session | None,
+    user_id: int | None,
+    *,
+    is_admin: bool = False,
+) -> Credential | None:
+    if user_id is None:
+        return None
+    user = session.get(User, user_id) if session is not None else None
+    if user is None:
+        user = User(
+            id=user_id,
+            username=f"user-{user_id}",
+            password_hash="",
+            is_active=True,
+            is_admin=is_admin,
+        )
+    elif is_admin and not user.is_admin:
+        user = User(
+            id=user.id,
+            username=user.username,
+            password_hash=user.password_hash,
+            is_active=user.is_active,
+            is_admin=True,
+        )
+    return Credential(
+        kind=CredentialKind.SESSION_JWT,
+        material="",
+        user_id=user.id,
+        user=user,
+        scopes=SESSION_FULL_SCOPES,
+    )
+
+
 def can_read_entry(entry, user_id, is_admin, is_team_member, is_team_owner=False) -> bool:
-    """Read decision for a non-archived entry.
+    """Read decision for a non-archived entry via unified L3/L2/L4 decide().
 
     is_team_member / is_team_owner must be resolved by the caller (only
     queried when entry.team_id is non-null). Anonymous readers (user_id None)
     never match owner_id — even when the entry is ownerless — so an ownerless
     private entry stays 404 for anonymous (N8 anti-enumeration guard).
     """
-    if entry.is_public or is_admin:
-        return True
-    if user_id is None:
-        return False
-    return entry.owner_id == user_id or is_team_member or is_team_owner
+    cred = _fallback_credential(None, user_id, is_admin=is_admin)
+    resource = Resource.for_entry(
+        entry,
+        is_team_member=is_team_member,
+        is_team_owner=is_team_owner,
+    )
+    return decide(cred, "read", resource).allow
 
 
 def _files_of_entry_query(entry_id: int):
@@ -197,6 +236,8 @@ class EntryService:
         current_user_id: int | None = None,
         idempotency_key: str | None = None,
         team_id: str | None = None,
+        credential: Credential | None = None,
+        is_api_key_auth: bool = False,
     ) -> tuple[CreateEntryResponse, bool]:
         """Create a new entry with files.
 
@@ -212,14 +253,72 @@ class EntryService:
             expires_in: Duration string like "7d".
             idempotency_key: Optional key for idempotent creation.
             team_id: Team slug to publish to (team-visible). Forces is_public=false.
+            credential: Classified request credential for L3/L2/L4 decision.
+            is_api_key_auth: True for instance-level global master key bypass.
 
         Returns:
             Tuple of (CreateEntryResponse, is_idempotent).
         """
+        effective_user_id = credential.user_id if credential is not None else current_user_id
+
+        # Resolve team_id prior to Container L4 evaluation without folding unknown
+        # team slugs to None (Z4: unknown/non-member team_id must reject 422).
+        has_team_arg = team_id is not None and bool(team_id.strip())
+        entry_team_id: int | None = None
+        container_team_id: int | str | None = None
+        is_team_member = False
+        is_team_owner = False
+
+        with Session(self.engine) as session:
+            if has_team_arg:
+                team_row = session.exec(select(Team).where(Team.slug == team_id)).first()
+                if team_row is not None:
+                    entry_team_id = team_row.id
+                    container_team_id = team_row.id
+                    if effective_user_id is not None:
+                        is_team_member = team_membership_exists(
+                            session, effective_user_id, team_row.id
+                        )
+                        is_team_owner = team_row.owner_id == effective_user_id
+                else:
+                    container_team_id = team_id
+
+            if not is_api_key_auth:
+                cred = (
+                    credential
+                    if credential is not None
+                    else _fallback_credential(session, effective_user_id)
+                )
+                container_is_public = True if effective_user_id is None else is_public
+                if container_team_id is not None:
+                    container_is_public = False
+                container = Resource.for_container(
+                    owner_id=effective_user_id,
+                    team_id=container_team_id,
+                    is_public=container_is_public,
+                    is_team_member=is_team_member,
+                    is_team_owner=is_team_owner,
+                )
+                decision = decide(
+                    cred,
+                    "write",
+                    container,
+                    allow_anonymous_create=self.config.auth.allow_anonymous_create,
+                )
+                if not decision.allow:
+                    msg = (
+                        "Team not found or not accessible"
+                        if decision.failed_layer == "L4"
+                        else None
+                    )
+                    raise_for_decision(decision, ResourceKind.CONTAINER, message=msg)
+            elif has_team_arg:
+                raise ParameterValidationError("Team not found or not accessible")
+
         if idempotency_key:
             existing = self._find_by_idempotency_key(idempotency_key)
             if existing:
-                if existing.owner_id != current_user_id:
+                if existing.owner_id != effective_user_id:
                     raise ConflictError("idempotency_key already used by another user")
                 return existing, True
         # Validate summary
@@ -238,6 +337,11 @@ class EntryService:
                 raise InvalidSlugError(
                     f"Slug exceeds max length ({self.config.limits.max_slug_length})"
                 )
+            import peekview.main as main_mod
+
+            reserved_slugs = frozenset(main_mod.FRONTEND_ROUTES) | {"api", "users", "health"}
+            if slug.lstrip("/") in reserved_slugs:
+                raise InvalidSlugError(f"Slug is reserved: {slug!r}")
         else:
             # Generate random 6-character slug
             slug = secrets.token_urlsafe(8)[:6].lower().replace("_", "").replace("-", "")
@@ -263,15 +367,11 @@ class EntryService:
         self._validate_limits(files_info)
 
         # Visibility: anonymous users cannot create private entries (service-layer enforcement)
-        if current_user_id is None:
+        if effective_user_id is None:
             is_public = True
 
-        # Team visibility contract (D2): non-empty team_id must reference a team
-        # the current user can publish to (owner or member). Anonymous users
-        # never pass this — 422 with a unified message (no existence oracle).
-        entry_team_id: int | None = None
-        if team_id is not None and team_id.strip():
-            entry_team_id = self._resolve_team_for_user(team_id, current_user_id)
+        # Team visibility contract (D2): team entry forces is_public=false.
+        if entry_team_id is not None:
             is_public = False
 
         # Create entry in DB + write files (transaction with rollback)
@@ -280,7 +380,7 @@ class EntryService:
             summary=summary.strip(),
             tags=tags or [],
             is_public=is_public,
-            owner_id=current_user_id,
+            owner_id=effective_user_id,
             team_id=entry_team_id,
             expires_at=expires_at,
             idempotency_key=idempotency_key,
@@ -368,7 +468,7 @@ class EntryService:
             if idempotency_key:
                 existing = self._find_by_idempotency_key(idempotency_key)
                 if existing:
-                    if existing.owner_id != current_user_id:
+                    if existing.owner_id != effective_user_id:
                         raise ConflictError(
                             "idempotency_key already used by another user"
                         ) from None
@@ -381,9 +481,11 @@ class EntryService:
                 dirs_data,
                 expires_in,
                 is_public,
-                current_user_id,
+                effective_user_id,
                 idempotency_key,
                 team_id,
+                credential=credential,
+                is_api_key_auth=is_api_key_auth,
             )
 
         self._update_fts_content(entry_id)
@@ -405,43 +507,52 @@ class EntryService:
         current_user_id: int | None = None,
         is_admin: bool = False,
         include_read_stats: bool = False,
+        credential: Credential | None = None,
+        is_api_key_auth: bool = False,
+        action: str = "read",
+        tier: str | None = None,
     ) -> EntryResponse:
         """Get entry details by slug.
 
-        Private entries are only visible to their owner (or admin).
-        Returns 404 for non-owners of private entries (not 403, to prevent slug enumeration).
+        Private entries are only visible to authorized principals via decide().
+        Returns 404 for L4 denials (anti-enumeration), 401/403 for L3/L2 denials.
         """
+        effective_user_id = credential.user_id if credential is not None else current_user_id
+
         with Session(self.engine) as session:
             entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
             if not entry:
                 raise NotFoundError(f"Entry not found: {slug}")
 
-            if entry.status == EntryStatus.ARCHIVED:
-                # 决策 A：archived 可见性仅由「状态 + 星标」组成，与 is_public 解耦
-                # （星标用户可读 archived 全文；短路 is_public 前置检查，BLOCKER-1）。
-                # BLOCKER-4：显式匿名守卫——ownerless archived（owner_id IS NULL）下
-                # 匿名请求必须 404（防 slug 枚举）。
-                if not is_admin and current_user_id is None:
-                    raise NotFoundError(f"Entry not found: {slug}")
-                if (
-                    not is_admin
-                    and entry.owner_id != current_user_id
-                    and not find_live_star(session, entry.id, current_user_id)
-                ):
-                    raise NotFoundError(f"Entry not found: {slug}")
-            else:
-                # 非 archived：can_read 可见性模型（is_public OR admin OR owner OR
-                # team 成员 OR team owner——owner 视为团队可见范围成员，方案 A）。
-                # N8：收紧 ownerless + 私有 active + 匿名（None == None 短路）的既有可读漏洞。
-                if not is_admin:
-                    is_team_member = team_membership_exists(session, current_user_id, entry.team_id)
-                    is_team_owner = team_owner_exists(
-                        session, current_user_id, entry.team_id
-                    )
-                    if not can_read_entry(
-                        entry, current_user_id, False, is_team_member, is_team_owner
-                    ):
-                        raise NotFoundError(f"Entry not found: {slug}")
+            if not is_api_key_auth:
+                cred = (
+                    credential
+                    if credential is not None
+                    else _fallback_credential(session, effective_user_id, is_admin=is_admin)
+                )
+                is_team_member = (
+                    team_membership_exists(session, effective_user_id, entry.team_id)
+                    if entry.team_id is not None and effective_user_id is not None
+                    else False
+                )
+                is_team_owner = (
+                    team_owner_exists(session, effective_user_id, entry.team_id)
+                    if entry.team_id is not None and effective_user_id is not None
+                    else False
+                )
+                has_live_star = (
+                    find_live_star(session, entry.id, effective_user_id) is not None
+                    if entry.status == EntryStatus.ARCHIVED and effective_user_id is not None
+                    else False
+                )
+                resource = Resource.for_entry(
+                    entry,
+                    is_team_member=is_team_member,
+                    is_team_owner=is_team_owner,
+                    has_live_star=has_live_star,
+                )
+                decision = decide(cred, action, resource, tier=tier)
+                raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             files = session.exec(_files_of_entry_query(entry.id)).all()
 
@@ -450,8 +561,8 @@ class EntryService:
             team = self._resolve_team_ref(session, entry.team_id)
 
             is_starred = (
-                find_live_star(session, entry.id, current_user_id) is not None
-                if current_user_id is not None
+                find_live_star(session, entry.id, effective_user_id) is not None
+                if effective_user_id is not None
                 else False
             )
             return self._build_response(
@@ -476,13 +587,16 @@ class EntryService:
         owner: str | None = None,
         starred: bool = False,
         team: str | None = None,
+        credential: Credential | None = None,
+        is_api_key_auth: bool = False,
     ) -> EntryListResponse:
         """List entries with search, filter, pagination, and visibility.
 
         Anonymous users see only public entries.
         Logged-in users see public entries + their own private entries + team
         entries of teams they belong to.
-        Admin users see all entries.
+        Admin users see all non-team entries + own/member team entries (and all
+        archived entries when status="archived").
         owner="me" filters to only entries owned by current_user_id.
         owner=<username> filters to entries owned by that user (case-insensitive).
         team="me" aggregates the current user's team-visible entries only.
@@ -491,11 +605,29 @@ class EntryService:
         visibility is_public OR own OR archived OR team member — consistent with
         the read path).
         """
+        effective_user_id = credential.user_id if credential is not None else current_user_id
+        effective_is_admin = (
+            bool(getattr(credential.user, "is_admin", False))
+            if credential is not None and credential.user is not None
+            else is_admin
+        )
+
         per_page = min(per_page, self.config.limits.max_per_page)
         page = max(page, 1)
         offset = (page - 1) * per_page
 
         with Session(self.engine) as session:
+            if not is_api_key_auth:
+                cred = (
+                    credential
+                    if credential is not None
+                    else _fallback_credential(
+                        session, effective_user_id, is_admin=effective_is_admin
+                    )
+                )
+                decision = decide(cred, "read", None)
+                raise_for_decision(decision)
+
             # Build query
             query = select(Entry)
             count_query = select(func.count()).select_from(Entry)
@@ -506,11 +638,11 @@ class EntryService:
                 query = query.where(Entry.status == status)
                 count_query = count_query.where(Entry.status == status)
                 if status == EntryStatus.ARCHIVED.value:
-                    if is_admin:
+                    if effective_is_admin:
                         pass
-                    elif current_user_id:
-                        query = query.where(Entry.owner_id == current_user_id)
-                        count_query = count_query.where(Entry.owner_id == current_user_id)
+                    elif effective_user_id:
+                        query = query.where(Entry.owner_id == effective_user_id)
+                        count_query = count_query.where(Entry.owner_id == effective_user_id)
                     else:
                         return EntryListResponse(
                             items=[],
@@ -531,7 +663,7 @@ class EntryService:
             # Starred tab semantics) — skip owner resolution entirely.
             if owner is not None and not starred:
                 if owner == "me":
-                    if current_user_id is None:
+                    if effective_user_id is None:
                         return EntryListResponse(
                             items=[],
                             total=0,
@@ -539,7 +671,7 @@ class EntryService:
                             per_page=per_page,
                             owner_found=None,
                         )
-                    owner_user_id = current_user_id
+                    owner_user_id = effective_user_id
                     # owner_found stays None for "me" (not applicable)
                 else:
                     # Real username: case-insensitive lookup
@@ -567,9 +699,9 @@ class EntryService:
             # team="me" = entries of teams the current user belongs to (aggregate,
             # no is_public/own terms — strictly team scope). team={slug} = explicit
             # filter; unknown/non-member/anon → 200 + empty items (zero signal).
-            team_user_id = current_user_id
+            team_user_id = effective_user_id
             if team is not None:
-                if current_user_id is None:
+                if effective_user_id is None:
                     return EntryListResponse(
                         items=[],
                         total=0,
@@ -578,7 +710,7 @@ class EntryService:
                         owner_found=owner_found,
                     )
                 if team == "me":
-                    team_cond = team_visible_expr(current_user_id)
+                    team_cond = team_visible_expr(effective_user_id)
                     query = query.where(team_cond)
                     count_query = count_query.where(team_cond)
                 else:
@@ -586,9 +718,8 @@ class EntryService:
                         select(Team).where(Team.slug == team)
                     ).first()
                     if team_row is None or not (
-                        is_admin
-                        or team_row.owner_id == current_user_id
-                        or team_membership_exists(session, current_user_id, team_row.id)
+                        team_row.owner_id == effective_user_id
+                        or team_membership_exists(session, effective_user_id, team_row.id)
                     ):
                         return EntryListResponse(
                             items=[],
@@ -605,7 +736,7 @@ class EntryService:
                 # Starred list requires login; visibility = public OR own OR
                 # archived OR team-member (decision A read criterion extended by
                 # team visibility, BDD-14), scoped to the user's live stars.
-                if current_user_id is None:
+                if effective_user_id is None:
                     return EntryListResponse(
                         items=[],
                         total=0,
@@ -615,9 +746,9 @@ class EntryService:
                     )
                 starred_cond = (
                     Entry.is_public.is_(True)
-                    | (Entry.owner_id == current_user_id)
+                    | (Entry.owner_id == effective_user_id)
                     | (Entry.status == EntryStatus.ARCHIVED)
-                    | team_visible_expr(current_user_id)
+                    | team_visible_expr(effective_user_id)
                 )
                 query = query.where(starred_cond)
                 count_query = count_query.where(starred_cond)
@@ -626,26 +757,33 @@ class EntryService:
                     .select_from(EntryStar)
                     .where(
                         EntryStar.entry_id == Entry.id,
-                        EntryStar.user_id == current_user_id,
+                        EntryStar.user_id == effective_user_id,
                         EntryStar.tombstone_id.is_(None),
                     )
                 )
                 query = query.where(live_star)
                 count_query = count_query.where(live_star)
-            elif is_admin:
-                pass
+            elif effective_is_admin:
+                if status != EntryStatus.ARCHIVED.value:
+                    admin_cond = (
+                        Entry.team_id.is_(None) | team_visible_expr(effective_user_id)
+                        if effective_user_id is not None
+                        else Entry.team_id.is_(None)
+                    )
+                    query = query.where(admin_cond)
+                    count_query = count_query.where(admin_cond)
             elif team_user_id is not None and team is not None:
                 # team filter already applied above; visibility in team scope
                 # is inherently restricted to member-visible entries (the filter
                 # itself enforces it) — no extra is_public term needed.
                 pass
-            elif current_user_id is None:
+            elif effective_user_id is None:
                 query = query.where(Entry.is_public.is_(True))
                 count_query = count_query.where(Entry.is_public.is_(True))
             else:
                 team_or_own = Entry.is_public.is_(True) | (
-                    Entry.owner_id == current_user_id
-                ) | team_visible_expr(current_user_id)
+                    Entry.owner_id == effective_user_id
+                ) | team_visible_expr(effective_user_id)
                 query = query.where(team_or_own)
                 count_query = count_query.where(team_or_own)
 
@@ -713,11 +851,11 @@ class EntryService:
                     .group_by(EntryStar.entry_id)
                 ).all()
                 star_count_map = dict(star_rows)
-                if current_user_id is not None:
+                if effective_user_id is not None:
                     starred_rows = session.exec(
                         select(EntryStar.entry_id).where(
                             EntryStar.entry_id.in_(entry_ids),
-                            EntryStar.user_id == current_user_id,
+                            EntryStar.user_id == effective_user_id,
                             EntryStar.tombstone_id.is_(None),
                         )
                     ).all()
@@ -737,7 +875,7 @@ class EntryService:
                     select(func.count()).select_from(File).where(File.entry_id == e.id)
                 ).one()
                 username = username_map.get(e.owner_id) if e.owner_id else None
-                is_starred = e.id in starred_ids if current_user_id is not None else False
+                is_starred = e.id in starred_ids if effective_user_id is not None else False
                 items.append(
                     EntryListItem(
                         id=e.id,
@@ -785,16 +923,20 @@ class EntryService:
         is_api_key_auth: bool = False,
         team_id: str | None = None,
         team_id_set: bool = False,
+        credential: Credential | None = None,
     ) -> EntryResponse:
         """Update an entry.
 
-        Only the owner or admin can update an entry. Non-owners get 404 (not 403).
+        Only the owner or admin (for non-team entries, or archived) can update an entry.
+        Non-owners get 404 (not 403).
         When files are removed via remove_file_ids, their disk files are also deleted.
         Global API key auth bypasses ownership checks.
 
         team_id: target team slug when provided (validated: user must be owner or
         member). team_id_set=True with team_id=None clears team ownership.
         """
+        effective_user_id = credential.user_id if credential is not None else current_user_id
+
         with Session(self.engine) as session:
             entry = session.exec(select(Entry).where(Entry.slug == slug)).first()
             if not entry:
@@ -802,16 +944,13 @@ class EntryService:
 
             # Global API key bypasses ownership checks
             if not is_api_key_auth:
-                # Visibility + ownership check
-                if not entry.is_public and not is_admin and entry.owner_id != current_user_id:
-                    raise NotFoundError(f"Entry not found: {slug}")
-                if not is_admin and entry.owner_id != current_user_id:
-                    raise NotFoundError(f"Entry not found: {slug}")
-
-            # Archived access control: non-owner non-admin cannot update archived
-            if entry.status == EntryStatus.ARCHIVED:  # noqa: SIM102
-                if not is_admin and entry.owner_id != current_user_id:
-                    raise NotFoundError(f"Entry not found: {slug}")
+                cred = (
+                    credential
+                    if credential is not None
+                    else _fallback_credential(session, effective_user_id, is_admin=is_admin)
+                )
+                decision = decide(cred, "write", Resource.for_entry(entry))
+                raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             entry_id = entry.id
 
@@ -822,7 +961,7 @@ class EntryService:
             # team_id_set distinguishes "no team field" from "clear team".
             if team_id_set:
                 if team_id is not None and team_id.strip():
-                    resolved_team_id = self._resolve_team_for_user(team_id, current_user_id)
+                    resolved_team_id = self._resolve_team_for_user(team_id, effective_user_id)
                     entry.team_id = resolved_team_id
                     # D1/D3: non-null team forces is_public=false on write
                     entry.is_public = False
@@ -976,11 +1115,13 @@ class EntryService:
         is_api_key_auth: bool = False,
         allow_local: bool = False,
         is_admin: bool = False,
+        credential: Credential | None = None,
     ) -> None:
         """Delete entry and all associated files.
 
-        Only the owner or admin can delete an entry. Admin can also delete
-        owner_id=NULL entries. Anonymous users cannot delete any entries.
+        Only the owner or admin (for non-team entries, or archived) can delete
+        an entry. Admin can also delete owner_id=NULL entries. Anonymous users
+        cannot delete any entries unless allow_local=True.
 
         Args:
             slug: Entry slug.
@@ -988,6 +1129,7 @@ class EntryService:
             is_api_key_auth: True if authenticated via API Key (service-level).
             allow_local: True for local/CLI mode (no auth, backward compat).
             is_admin: True if user has admin role.
+            credential: Classified request credential for L3/L2/L4 decision.
         """
         # Local mode: bypass all auth checks (CLI operates directly on DB)
         if allow_local:
@@ -997,8 +1139,10 @@ class EntryService:
         if is_api_key_auth:
             return self.delete_entry_by_api_key(slug)
 
+        effective_user_id = credential.user_id if credential is not None else current_user_id
+
         # No auth at all — cannot delete
-        if current_user_id is None:
+        if effective_user_id is None:
             raise NotFoundError(f"Entry not found: {slug}")
 
         with Session(self.engine) as session:
@@ -1006,19 +1150,16 @@ class EntryService:
             if not entry:
                 raise NotFoundError(f"Entry not found: {slug}")
 
-            # Visibility check for private entries
-            if not entry.is_public and not is_admin and entry.owner_id != current_user_id:
-                raise NotFoundError(f"Entry not found: {slug}")
-
-            # Ownership check: only owner or admin can delete
-            # owner_id=NULL entries can be deleted by admin only
-            if entry.owner_id is None and not is_admin:
-                raise NotFoundError(f"Entry not found: {slug}")
-            if entry.owner_id is not None and not is_admin and entry.owner_id != current_user_id:
-                raise NotFoundError(f"Entry not found: {slug}")
+            cred = (
+                credential
+                if credential is not None
+                else _fallback_credential(session, effective_user_id, is_admin=is_admin)
+            )
+            decision = decide(cred, "delete", Resource.for_entry(entry))
+            raise_for_decision(decision, ResourceKind.ENTRY, message=f"Entry not found: {slug}")
 
             entry_id = entry.id
-            actor = session.get(User, current_user_id)
+            actor = session.get(User, effective_user_id)
             deleted_by = actor.username if actor else "unknown"
             self._delete_with_tombstone(session, entry, deleted_by)
 
@@ -1130,6 +1271,8 @@ class EntryService:
         current_user_id: int | None = None,
         idempotency_key: str | None = None,
         team_id: str | None = None,
+        credential: Credential | None = None,
+        is_api_key_auth: bool = False,
     ) -> tuple[CreateEntryResponse, bool]:
         """Retry entry creation with slug-N suffix on IntegrityError (TOCTOU protection)."""
         for n in range(2, 100):
@@ -1146,6 +1289,8 @@ class EntryService:
                     current_user_id=current_user_id,
                     idempotency_key=idempotency_key,
                     team_id=team_id,
+                    credential=credential,
+                    is_api_key_auth=is_api_key_auth,
                 )
             except IntegrityError:
                 continue

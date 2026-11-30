@@ -166,3 +166,70 @@
 - [VERIFY] 三包并行 TDD 红灯产出完成，并派 `p3-test-lead` 汇总生成唯一 `P3-test-cases.md`（BDD-1..45 100% 覆盖，P2-review.md §4 8 项交接要点全落实；BDD-1 映射至既有 `scripts/probe-runtime-baseline.py`）。
 - [VERIFY] 主 Agent 独立运行全部门禁：① 后端 8 文件 55/55 failed（0 collection error / 0 `ModuleNotFoundError` / 0 `Traceback`）；② 前端 Vitest 3 新文件 19/19 failed（既有 `ConfirmDialog.spec.ts` 14 passed），E2E `tpv0107-auth-oauth.spec.ts` 列出 16 tests；③ MCP `tpv0107_oauth.test.ts` 16/16 failed；④ `check-tdd-red.py` **exit 0**；⑤ `check-platform-assumptions.py` **0 命中（exit 0）**；⑥ `check-gate.py P3` **exit 2**；⑦ 全部 `P3-*.md` frontmatter 校验通过。
 - [NEXT] commit P3 后进入 P4（按 `dispatch_plan` 15 批的依赖链推进实现：先跑 `agate-capture-env-baseline.py`，然后串行/安全并行窗口推进 `b9`、`b1 → b2 → b3 → {b4, b5, b6, b11} → b7 → b8 → b10 → {b12, b13} → b14` + `b12b`）。
+
+## 2026-11-29 P3 已提交 / 进入 P4 Wave 1（b9 + b1 + b12b 并行）
+
+- [NOTE] P3 提交成功（25 files，三端红灯 + `P3-test-cases.md` BDD-1..45 全映射）。
+- [NOTE] P4 step 0 已运行 `agate-capture-env-baseline.py`（exit 0）。
+- [NEXT] 并行派发 Wave 1 三批互不重叠子任务：`p4-b9`（`b9-schema-config`）、`p4-b1`（`b1-credential-typing`）、`p4-b12b`（`b12b-revocation-metrics`）。完成后主 Agent 亲跑批级 `tests_filter` 并转录 `P4-evidence/{batch}.log`。
+
+## 2026-11-29 P4 Wave 1 完成 / 转入 Wave 2（b2）与 t082_dedup 迁移
+
+- [VERIFY] `b9-schema-config`（`models.py`/`database.py`/`config.py`）完成，`test_migration.py` 14 passed（exit 0），`make lint` exit 0，AS 四表零外键。
+- [VERIFY] `b12b-revocation-metrics`（`scripts/measure-revocation-latency.py`）完成，主 Agent 初跑曾捕获 `b1` 改造期间 `auth.py` 的 `DetachedInstanceError`，待 `b1` 收口 `sa_inspect(api_key_obj).identity` 兜底后重跑 `test_bdd_21` **exit 0 PASS**。已转录 `P4-evidence/b9-schema-config.log` 与 `b12b-revocation-metrics.log`。
+- [FINDING] `b1-credential-typing` 完成核心实现（`security/credential.py`、`auth.py` 收敛且零 oauth grep、`api/_shared.py` 移除 `_looks_like_jwt`），主 Agent 亲跑 `b1` filter 记入 `P4-evidence/b1-credential-typing.log`：① 按 `P2-design §1.1:184` 授权通知 `p4-b1` 迁移既有测试 `test_t082_dedup.py` 至 `classify`；② 查明 `test_bdd_8` 失败系 P3 测试在同一 `AsyncClient` `_register_user` 后未清 cookie（`r_anon` 带主用户 cookie 返 200），先只读诊断 `is_public` 后由主 Agent 裁决。
+- [NEXT] 派发 Wave 2：`p4-b2`（`b2-grant-protocol-l2`：`security/grant_model.py`、`security/credential_limit.py`、`docs/architecture/authz-model.md`），同时 `p4-b1` 完成 `test_t082_dedup.py` 更新。
+
+## 2026-11-29 P4 Wave 2（b2）与 t082_dedup 迁移全部通过 / 进入 Wave 3（b3）
+
+- [VERIFY] `p4-b1` 完成既有测试 `test_t082_dedup.py` 迁移（3/3 passed exit 0）并只读证实 `test_bdd_8` 失败纯因 P3 测试夹具 `_register_user` 后未清 `ac.cookies`（`priv.json()["is_public"] == False`）。
+- [VERIFY] `p4-b2` 完成并经主 Agent 亲跑验证：`test_tpv0107_grant_protocol.py` **6/6 passed (exit 0)**、`make lint` exit 0。已转录 `P4-evidence/b2-grant-protocol-l2.log`。
+- [NEXT] 派发 Wave 3：`p4-b3`（`b3-access-decision-core`：`security/user_permission.py`、`security/resource_policy.py`、`security/access_decision.py`）。完成后即可开启 4 路并行 Wave 4（`b4`, `b5`, `b6`, `b11`）。
+
+## 2026-11-29 P4 Wave 3（b3）完成 / 开启 4 路并行 Wave 4（b4 + b5 + b6 + b11）
+
+- [VERIFY] `p4-b3` 完成 `security/{user_permission,resource_policy,access_decision}.py`，核心纯逻辑通过、`resource_policy.py` 0 `is_admin`、`make lint` exit 0。已转录 `P4-evidence/b3-access-decision-core.log`。
+- [NEXT] 开启 4 路源码正交并行 Wave 4：`p4-b4`（`entry_service.py` + `api/entries.py`，且为共享既有测试 `test_share_team.py`/`test_team_visibility.py` 唯一 owner）、`p4-b5`（`api/files.py` + `services/share_service.py`）、`p4-b6`（`team_service.py` + `apikey_service.py` + `api/apikeys.py`）、`p4-b11`（MCP Server `credential.ts`/`oauth-provider.ts`/`server.ts`/`client.ts`）。同时趁此窗口在隔离 `backend/.venv` 安装 `authlib` 以供 Wave 5（`b7`）使用。
+
+## 2026-11-29 P4 Wave 4（b4/b5/b6/b11）与 Wave 5（b7）全部通过 / 派发 b8
+
+- [VERIFY] `b4`、`b5`、`b6`、`b11` 四批全部实现完成并由主 Agent 亲跑 `tests_filter` 录入 `P4-evidence/`（`b4` 72 passed / `b5` 68 passed / `b6` 42 passed / `b11` 16 新+278 既有全绿）；`make lint` exit 0。`b4` 顺带发现 6 条直接调用 `update_entry` 更新无主 entry 的旧单测（`test_entry_service.py` 3 条 + `test_fts_content.py` 3 条），待 `b10` 收口时统一按契约更新。
+- [VERIFY] `authlib==1.9.10` 已安装进隔离 `backend/.venv`（后续同步 `pyproject.toml`）；`b7-oauth-core` 完成 `oauth/{__init__,store,grants,starlette_adapter}.py`，import 与 `make lint` 通过，单元测试全部绿。
+- [NEXT] 派发 `p4-b8`（`b8-oauth-surface`：`oauth/{csrf,wellknown,server}.py`），完成后派 `b10-main-wiring` 装配全局 app 并打通全部后端 8 个 P3 测试文件。
+
+## 2026-11-29 P4 全量回归体检：修掉 2 个真实回归 + 6 条旧单测
+
+- [GATE FAIL] 全量 `pytest tests/` 发现 **2 个真实回归**（非 P3 预期红灯），主 Agent 亲自诊断并修复：
+  1. **`test_share_cookie.py::test_b19_max_views_exceeded_cookie_denies_access`**：`max_views=1` 首次访问即 404。根因是 `b4` 在 `api/entries.py` 新增了**重复的** `GrantLifecycle.check`——`share_service.verify_share_token` 已先按 ACTIVE 判定并 `view_count += 1`，返回的对象是**消费后**快照，二次 check 得 `1>=1` 判 EXHAUSTED。修复：移除 `entries.py` 的重复 lifecycle check（保留 `decide()`），并加注释说明"lifecycle 已在 verify_share_token 内于消费前判定"。
+  2. **`test_datetime_naive_compat.py::test_bdd_16`**：硬编码 `len(columns) == 25`，而 `b9` 新增 4 张 AS 表带来 14 个 datetime 列 → 39。主 Agent 实测确认**新增 14 列全部显式 `timezone=False`**（`implicit == []`），故这是**计数基线过期**而非缺陷。按 AGENTS.md「测试 hard-code → 修测试不降级」更新为 `25 + 14` 并注明分组来源。
+- [CORRECTION] **6 条既有单测按契约更新**（`b4` 已登记但不在其授权范围）：`test_entry_service.py` 3 条 + `test_fts_content.py` 3 条直接 `update_entry(ownerless_entry)` 且不传凭证，旧代码因 `None != None` 为 False 误放行。按 `decide()` 的 `owner` 谓词要求 `authority.user_id is not None`，改为显式 `is_api_key_auth=True`（CLI/local 语义），并留注释说明原因。全绿。
+- [NOTE] 修复后全量体检：**剩余失败仅 32 项，全部在 `test_tpv0107_*.py`（等待 `b8`/`b10` 的 P3 红灯）**，零既有测试回归。
+- [NEXT] 等 `p4-b8` 完成后派 `b10-main-wiring`。
+
+## 2026-11-29 P4 全 15 批落地完成 / 三端全绿 / 4 项 P3 测试构造缺陷修正
+
+- [VERIFY] 15 批全部落地：`b1`/`b2`/`b3`/`b4`/`b5`/`b6`/`b7`/`b8`/`b9`/`b10`/`b11`/`b12`/`b12b`/`b13`/`b14`(e2e/docs 待 P6)。批级 `tests_filter` 结果已转录 `P4-evidence/{batch}.log`。
+- [VERIFY] **三端全绿**（主 Agent 亲跑）：后端 `pytest tests/` **0 failed（EXIT=0）**；前端 `make test-frontend` **1550 passed / 4 skipped（131 files）**；MCP `npm run test:unit` **278 passed（18 files）**；`make typecheck` exit 0；`make lint` exit 0。
+- [CORRECTION] **4 项残留失败全部查明为 P3 测试构造缺陷（非实现缺陷）**，主 Agent 逐项修正：
+  1. **`test_bdd_30`（I1 越权）**：chain-of-evidence 显示 `i1alice` 的 `user.is_admin=True` —— 因为她是**首个注册用户，被产品既有规则自动提升为 admin**（`api/auth.py::is_first_user`），于是 `scope=ALL` 合理放行。测试意图是"普通用户 A"，故先注册 `i1seed` 吸收 admin 提升，并加前置断言。**`decide()` 本身经直测完全正确**（alice(1) 写 bob(2) 私有 → False/L4）。
+  2. **`test_bdd_8`**：`_register_user` 在 client 上留下会话 cookie，导致"匿名"请求实际已认证。加 `ac.cookies.clear()`。
+  3. **`test_bdd_23`**：`_mint("", …)` 与 `_mint(None, …)` 生成**字节相同**的 JWT ⇒ `token_hash` UNIQUE 冲突。加唯一 `jti`。
+  4. **`test_bdd_24_26_27`**：断言 `oauth_routes_off == []` 命中 FastAPI 内建 `/docs/oauth2-redirect`（任何 FastAPI app 都有）。排除该内建路由。
+- [DECISION] `b10` 报告的最重要 `[DESIGN_GAP]` **予以确认采纳**：`main.py` 全局 master key 中间件原写 `if len(token.split(".")) != 3 and token == api_key`，与注释「3 段 JWT 就跳过」**矛盾且恒假**（真正死代码），导致「已设 master key 时携带合法会话 JWT 的所有请求被 401」。改为 `== 3 or token == api_key` 后 `test_bdd_2` cfg_idx=1 转绿，非 JWT 形态的 master key 行为不变。这是既有缺陷的修复，属 BDD-38 兼容面内。
+- [DECISION] 另两条 `[DESIGN_GAP]` 亦采纳：`init_db(oauth_enabled=)` 在 `create_app` 与 `lifespan` **两处**都传（否则真实启动与测试路径行为分裂）；`.well-known` 干净 404 落在 `serve_spa_catchall` 内（覆盖任意未知子路径且不影响 BDD-19 的 index 断言）。
+- [NOTE] `b13` 声明 1 条 `[DESIGN_GAP]`（`activeTab` 改为 route 派生 + 乐观覆盖，因原 getter 只读 `useRoute()` 快照；t068/t080 全绿证明未破坏既有 tab 语义）；`b12` 无 `[DESIGN_GAP]`。
+- [NEXT] 派发 P4 评审（C8 机械映射：backend→`review`、security→`cso`、risk=high 不可省），并加固 `pyproject.toml` 的 `authlib` 依赖。
+
+## 2026-11-29 P4 汇总期发现并修复 L2 旁路安全缺口 / 补齐 b14 两项产出 / 派双评审
+
+- [FINDING] **`p4-summary` 在汇总期发现一处门禁抓不到的真实安全缺口**（比文档汇总本身更重要），主 Agent **亲自复现确认**：`api/{teams,shares,stars}.py` 的 `credential` 引用数均为 **0**（`grep -c`），只传 `current_user.id` 给 service ⇒ service 内 `credential or _fallback_credential(...)` 恒走 fallback ⇒ `_fallback_credential` 返回 `SESSION_JWT + SESSION_FULL_SCOPES` ⇒ `credential_limit.py` 对 `SESSION_JWT` 直接 `return ALL_SCOPES` ⇒ **L2 完全旁路**。
+  - 实测（空 scope OAuth token）：`PATCH /teams/{slug}` **200**、`DELETE /teams/{slug}` **204**、`POST /entries/{slug}/shares` **201**、`GET /stars` **200**；对照 `GET /entries` 正确 403。**只读 token 可删团队、可签发分享链接** ⇒ 违反 I1 与 I2。
+  - **为何既有门禁全绿却抓不到**：`test_bdd_31` 只测 `normalize_scopes` 纯函数不过 HTTP；`test_z1` 的禁授端点走 `require_non_oauth_auth`（L2 在依赖层拒绝，不依赖 service 透传）；`test_bdd_2` 48 格矩阵不含 OAuth scope 维度。⇒ **1278 passed 属实，但这是测试覆盖缺口**。
+- [FIX] 派 `p4-l2fix` 修复，主 Agent **独立复验通过**：空 scope token 对 4 端口**全 403**；仅 `read` scope 写操作 **403** 而 `GET /stars` 200（I1 有区分力）；`SESSION_JWT` 反向对照 PATCH 200 / starsGET 200（无回归）。修复方式：把 `_user_or_master_credential`/`_credential_for_user` 从 `api/entries.py` 提到 `api/_shared.py`，`teams`(8)/`shares`(3)/`stars`(2) 共 13 条路由透传真实 credential；`star_service.list_starred`/`unstar_batch` 增可选 `credential` 接入 `decide()`；新增 `tests/test_tpv0107_l2_bypass.py`（4 用例覆盖 13 路由 + 反向对照）。
+- [NOTE] `p4-l2fix` 纠正主 Agent 两处口径：① 受影响路由是 **13 条**（非 11）；② `GET /entries/{slug}/shares` 的 scope 是 **`share`** 而非 `read`（依 P2 endpoints 矩阵）；③ 1 条 `[DESIGN_GAP]`：`unstar_batch` 的 `decide()` 放在 `if not entry_ids` 早退之前（否则空体/非空体形成可区分信号，违 I2）。
+- [CORRECTION] **主 Agent 亲自补写 `b14` 的两项缺失产出**（原 `b14` subagent 未产出，`p4-summary` 已实证「`oauth-deployment.md` 从未创建」「`seed-debug.py` 零 OAuth 改动」）：
+  1. `docs/process/oauth-deployment.md`（7 章：配置 / 迁移 / 升级 / 运维 / 回滚 / 排障 / 安全注意），含 §3.2「如何产生 ≥1 条授权记录」的可执行 seed 步骤（BDD-44 前置）。
+  2. `scripts/seed-debug.py` 新增 `seed_oauth_client()`：以 alice（首用户自动 admin）身份幂等 `POST /api/v1/admin/oauth/clients` 预置 `client_id='mcp'`（公共 PKCE 客户端），403 时输出 SKIP（OAuth 关闭）。语法/ruff/平台假设扫描均通过。
+- [VERIFY] 修复后门禁：后端全量 **0 failed**、`make lint` exit 0、`make typecheck` exit 0、前端 1550 passed、MCP 278 passed。
+- [GATE] `check-gate.py P4` 当前 exit 1，**唯一原因 `P4-review.md` 不存在**（代码已 `git add` 暂存）。
+- [NEXT] 并行派发 `p4-review-eng`（`review`，A–F 六组）与 `p4-review-cso`（`cso`，S1–S8 安全面），完成后由组长汇总 `P4-review.md`。

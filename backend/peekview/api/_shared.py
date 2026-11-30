@@ -11,7 +11,13 @@ from urllib.parse import urlparse
 
 from fastapi import Request
 
-from peekview.models import API_KEY_PREFIX, User
+from peekview.models import User
+from peekview.security.credential import (
+    SESSION_FULL_SCOPES,
+    Credential,
+    CredentialKind,
+    classify,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,38 +88,40 @@ async def _record_read_async(
         logger.warning("Failed to record read event: %s", e)
 
 
-def _looks_like_jwt(token: str) -> bool:
-    """Heuristic: JWTs have 3 base64url-encoded segments separated by dots."""
-    return len(token.split(".")) == 3
-
-
 def _is_global_api_key_auth(request: Request, current_user: User | None) -> bool:
-    """Check if request is authenticated via global master API key (no user binding).
+    """Check if request is authenticated via global master API key (no user binding)."""
+    if hasattr(request.state, "credential"):
+        credential = request.state.credential
+    else:
+        credential = classify(request)
+    return credential is not None and credential.kind is CredentialKind.MASTER_KEY
 
-    Only returns True when the presented key equals the server-configured master
-    API key (read at request time from app.state.config so runtime changes and
-    CLI/debug setups are honored). The presented header wins over any cookie/JWT
-    identity (header > cookie per auth priority); presenting the master key IS the
-    credential, so a match grants global read regardless of a lingering cookie.
-    User-level API keys (pv_ prefix) are never global.
+
+def _credential_for_user(user: User | None) -> Credential | None:
+    """Build a full-scope session credential snapshot for a resolved user."""
+    if user is None:
+        return None
+    return Credential(
+        kind=CredentialKind.SESSION_JWT,
+        material="",
+        user_id=user.id,
+        user=user,
+        scopes=SESSION_FULL_SCOPES,
+    )
+
+
+def _user_or_master_credential(
+    request: Request, current_user: User | None
+) -> Credential | None:
+    """Return the request's real credential, falling back to a session snapshot.
+
+    Share-derived credentials are not user authority, so they fall back to the
+    resolved user's session credential instead of being propagated.
     """
-    server_cfg = getattr(request.app.state.config, "server", None)
-    master_key = getattr(server_cfg, "api_key", "") or ""
-    if not master_key:
-        return False
-
-    x_key = request.headers.get("X-API-Key", "")
-    if x_key and not x_key.startswith(API_KEY_PREFIX):
-        return x_key == master_key
-
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        token = auth[7:]
-        if not _looks_like_jwt(token) and not token.startswith(API_KEY_PREFIX):
-            return token == master_key
-    # Backward-compatible bare Authorization header (non-JWT, non-pv_) — the
-    # value must equal the configured master key.
-    elif auth and not auth.startswith("Bearer "):
-        return auth == master_key
-
-    return False
+    cred = getattr(request.state, "credential", None)
+    if cred is not None and cred.kind not in (
+        CredentialKind.SHARE_TOKEN,
+        CredentialKind.SHARE_COOKIE,
+    ):
+        return cred
+    return _credential_for_user(current_user)

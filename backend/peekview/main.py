@@ -19,10 +19,13 @@ from peekview.api.rate_limit import limiter
 from peekview.config import PeekConfig
 from peekview.database import init_db
 from peekview.exceptions import PeekError
+from peekview.security.credential import CREDENTIAL_PREFIXES
 
 logger = logging.getLogger(__name__)
 
-FRONTEND_ROUTES = frozenset({"", "explore", "settings/apikeys", "login"})
+FRONTEND_ROUTES = frozenset(
+    {"", "explore", "login", "settings", "settings/apikeys", "oauth/authorize"}
+)
 
 
 def _prefers_json(accept_header: str | None) -> bool:
@@ -88,7 +91,7 @@ async def lifespan(app: FastAPI):
     logger.info(f"Data directory: {config.data_dir}")
     logger.info(f"Database: {config.db_path}")
 
-    init_db(config.db_path)
+    init_db(config.db_path, oauth_enabled=config.oauth.enabled)
 
     cleanup_task: asyncio.Task | None = None
     interval = config.cleanup.interval_seconds
@@ -197,7 +200,11 @@ def create_app(
     config.data_dir.mkdir(parents=True, exist_ok=True)
 
     # Initialize database and services
-    engine = init_db(config.db_path, run_migrations=True)
+    engine = init_db(
+        config.db_path,
+        run_migrations=True,
+        oauth_enabled=config.oauth.enabled,
+    )
     app.state.engine = engine
 
     from peekview.services.admin_service import AdminService
@@ -316,6 +323,13 @@ def create_app(
             if request.url.path in ("/health", "/metrics"):
                 return await call_next(request)
 
+            # Skip auth for OAuth discovery + protocol endpoints (handlers validate
+            # their own credentials; discovery metadata is public by design)
+            if request.url.path.startswith(("/.well-known/", "/oauth/")) or (
+                request.url.path == "/.well-known"
+            ):
+                return await call_next(request)
+
             # Skip auth for static files
             if request.url.path.startswith("/assets") or request.url.path == "/":
                 return await call_next(request)
@@ -340,15 +354,18 @@ def create_app(
             if request.url.path.startswith("/api/v1/apikeys"):
                 return await call_next(request)
 
-            # Pass through user-level API keys (pv_ prefix) — handled by get_current_user
+            # Pass through user-level credentials (pv_ API keys, at_ OAuth tokens)
+            # — both are validated downstream by get_current_user
             x_api_key = request.headers.get("X-API-Key", "")
-            if x_api_key.startswith("pv_"):
+            if x_api_key.startswith(CREDENTIAL_PREFIXES["API_KEY"]):
                 return await call_next(request)
 
             auth_header = request.headers.get("Authorization", "")
             if auth_header.startswith("Bearer "):
                 token = auth_header[7:]
-                if token.startswith("pv_"):
+                if token.startswith(
+                    (CREDENTIAL_PREFIXES["API_KEY"], CREDENTIAL_PREFIXES["OAUTH_ACCESS_TOKEN"])
+                ):
                     return await call_next(request)
 
             # Check X-API-Key header (global master key)
@@ -359,8 +376,8 @@ def create_app(
             auth_header = request.headers.get("Authorization", "")
             if auth_header.startswith("Bearer "):
                 token = auth_header[7:]
-                # If token looks like JWT (3 segments), skip — it's user auth
-                if len(token.split(".")) != 3 and token == api_key:
+                # JWT-shaped tokens are user auth, validated downstream
+                if len(token.split(".")) == 3 or token == api_key:
                     return await call_next(request)
 
             return JSONResponse(
@@ -448,6 +465,9 @@ def create_app(
         set_captcha_rate_limit,
         set_entries_rate_limit,
         set_login_rate_limit,
+        set_oauth_admin_rate_limit,
+        set_oauth_consent_rate_limit,
+        set_oauth_token_rate_limit,
     )
 
     login_limit = f"{config.server.rate_limit_login_per_minute}/minute"
@@ -459,8 +479,20 @@ def create_app(
     entries_limit = f"{config.server.rate_limit_per_minute}/minute"
     set_entries_rate_limit(entries_limit)
 
-    # Global default limit for other API endpoints
-    limiter.default_limits = [captcha_limit]
+    # OAuth AS surface: token / consent / admin-client endpoints are reachable
+    # without a session and each does several DB round-trips, so they get the
+    # same instance-wide budget as the other write endpoints.
+    set_oauth_token_rate_limit(entries_limit)
+    set_oauth_consent_rate_limit(entries_limit)
+    set_oauth_admin_rate_limit(entries_limit)
+
+    # NOTE (TPV0107, security review high-2): a previous line here did
+    # `limiter.default_limits = [captcha_limit]`. That never took effect —
+    # slowapi keeps its global limits in the private `_default_limits`
+    # attribute, which is only populated through the `Limiter(...)` constructor,
+    # so plain attribute assignment was dead code. Endpoints that need a limit
+    # now declare it explicitly with `@limiter.limit(...)`. Do not reintroduce
+    # attribute-style assignment here.
 
     # Health check (must be before static files to avoid catch-all route)
     @app.get("/health")
@@ -559,6 +591,15 @@ def create_app(
         async def metrics_disabled():
             raise HTTPException(status_code=404, detail="Metrics endpoint is disabled")
 
+    # OAuth 2.1 Authorization Server surface (must be before _setup_static_files so
+    # the SPA catch-all cannot swallow /.well-known/*, see BDD-19)
+    if config.oauth.enabled:
+        from peekview.oauth.server import mount_oauth
+        from peekview.oauth.store import register_oauth_token_resolver
+
+        register_oauth_token_resolver()
+        mount_oauth(app)
+
     # Static file serving for production SPA build
     _setup_static_files(app)
 
@@ -600,6 +641,13 @@ def _setup_static_files(app: FastAPI) -> None:
                 from fastapi.responses import FileResponse, HTMLResponse
 
                 if path.startswith("api/") or path.startswith("health"):
+                    from fastapi import HTTPException
+
+                    raise HTTPException(status_code=404, detail="Not found")
+
+                # Unknown discovery subpaths must 404 cleanly instead of being
+                # treated as an entry slug (BDD-18)
+                if path == ".well-known" or path.startswith(".well-known/"):
                     from fastapi import HTTPException
 
                     raise HTTPException(status_code=404, detail="Not found")

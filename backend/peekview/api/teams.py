@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
+from peekview.api._shared import _user_or_master_credential
 from peekview.auth import require_auth
 from peekview.models import (
     MemberAddRequest,
@@ -31,7 +32,11 @@ async def create_team(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).create_team(data.name, current_user.id)
+    return _get_team_service(request).create_team(
+        data.name,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.get("")
@@ -39,7 +44,10 @@ async def list_teams(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).list_teams(current_user.id)
+    return _get_team_service(request).list_teams(
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.get("/{slug}")
@@ -48,7 +56,11 @@ async def get_team(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).get_team(slug, current_user.id)
+    return _get_team_service(request).get_team(
+        slug,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.patch("/{slug}")
@@ -58,7 +70,12 @@ async def rename_team(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).rename_team(slug, data.name, current_user.id)
+    return _get_team_service(request).rename_team(
+        slug,
+        data.name,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.delete("/{slug}", status_code=204)
@@ -67,7 +84,11 @@ async def delete_team(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    _get_team_service(request).delete_team(slug, current_user.id)
+    _get_team_service(request).delete_team(
+        slug,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
     return None
 
 
@@ -78,7 +99,12 @@ async def add_member(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).add_member(slug, data.username, current_user.id)
+    return _get_team_service(request).add_member(
+        slug,
+        data.username,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.delete("/{slug}/members/{user_id}")
@@ -88,7 +114,12 @@ async def remove_member(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    return _get_team_service(request).remove_member(slug, user_id, current_user.id)
+    return _get_team_service(request).remove_member(
+        slug,
+        user_id,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
 
 
 @router.post("/{slug}/leave")
@@ -97,5 +128,9 @@ async def leave_team(
     request: Request,
     current_user: User = Depends(require_auth),
 ):
-    _get_team_service(request).leave_team(slug, current_user.id)
+    _get_team_service(request).leave_team(
+        slug,
+        current_user.id,
+        credential=_user_or_master_credential(request, current_user),
+    )
     return {"ok": True}

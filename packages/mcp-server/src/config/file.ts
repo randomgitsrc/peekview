@@ -38,6 +38,13 @@ export interface ConfigFileData {
   logging?: {
     level?: string;
   };
+  oauth?: {
+    enabled?: boolean;
+    client_id?: string;
+    client_secret?: string;
+    refresh_token?: string;
+    issuer_url?: string;
+  };
   [key: string]: Record<string, unknown> | undefined;
 }
 

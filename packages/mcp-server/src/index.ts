@@ -71,7 +71,14 @@ const serveCommand = new Command('serve')
       const host = options.host || config.host;
 
       // Create client and server
-      const client = new PeekViewClient({ peekviewUrl: config.peekviewUrl });
+      const client = new PeekViewClient({
+        peekviewUrl: config.peekviewUrl,
+        oauthEnabled: config.oauthEnabled,
+        oauthClientId: config.oauthClientId,
+        oauthClientSecret: config.oauthClientSecret,
+        oauthRefreshToken: config.oauthRefreshToken,
+        apiKey: config.apiKey,
+      });
       const tools = createTools(client, config);
       const app = createExpressApp(tools, {
         ...config,

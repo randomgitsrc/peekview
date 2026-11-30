@@ -275,6 +275,10 @@ class ApiKey(SQLModel, table=True):
     name: str = Field(..., min_length=1, max_length=64)
     key_prefix: str = Field(..., max_length=8)
     key_hash: str = Field(..., max_length=64, unique=True)
+    scopes: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
+    )
     expires_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=False), nullable=True),
@@ -598,6 +602,173 @@ class File(FileBase, table=True):
 
     def __repr__(self) -> str:
         return f"<File(id={self.id}, path={self.path!r})>"
+
+
+class OAuthClient(SQLModel, table=True):
+    """OAuth 2.1 registered client (no SQL FK to users, D1/BDD-28)."""
+
+    __tablename__ = "oauth_clients"
+
+    id: int | None = Field(default=None, primary_key=True)
+    client_id: str = Field(..., max_length=128, unique=True, index=True)
+    client_name: str = Field(..., max_length=200)
+    client_secret_hash: str | None = Field(default=None, max_length=128)
+    redirect_uris: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSON, nullable=False),
+    )
+    grant_types: list[str] = Field(
+        default_factory=lambda: ["authorization_code", "refresh_token"],
+        sa_column=Column(JSON, nullable=False),
+    )
+    response_types: list[str] = Field(
+        default_factory=lambda: ["code"],
+        sa_column=Column(JSON, nullable=False),
+    )
+    token_endpoint_auth_method: str = Field(default="none", max_length=64)
+    scope: str = Field(default="read write", max_length=500)
+    user_id: int | None = Field(default=None, index=True)
+    is_active: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    revoked_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    created_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+    updated_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+            onupdate=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<OAuthClient(id={self.id}, client_id={self.client_id!r})>"
+
+
+class OAuthGrant(SQLModel, table=True):
+    """OAuth 2.1 user consent grant (no SQL FK to users/clients, D1/BDD-28)."""
+
+    __tablename__ = "oauth_grants"
+    __table_args__ = (Index("idx_oauth_grants_user_client", "user_id", "client_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, index=True)
+    client_id: str = Field(..., max_length=128, index=True)
+    scopes: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    expires_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    revoked_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    created_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+    updated_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+            onupdate=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<OAuthGrant(id={self.id}, user_id={self.user_id}, client_id={self.client_id!r})>"
+
+
+class OAuthToken(SQLModel, table=True):
+    """OAuth 2.1 issued access/refresh token record (no SQL FK, D1/BDD-28)."""
+
+    __tablename__ = "oauth_tokens"
+
+    id: int | None = Field(default=None, primary_key=True)
+    grant_id: int | None = Field(default=None, index=True)
+    user_id: int | None = Field(default=None, index=True)
+    client_id: str | None = Field(default=None, max_length=128, index=True)
+    token_hash: str = Field(..., max_length=64, unique=True, index=True)
+    token_type: str = Field(default="access", max_length=32)
+    scope: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    parent_token_id: int | None = Field(default=None, index=True)
+    expires_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    revoked_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    created_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<OAuthToken(id={self.id}, grant_id={self.grant_id}, type={self.token_type!r})>"
+
+
+class OAuthConsentPending(SQLModel, table=True):
+    """Pending OAuth consent & single-use authorization code state (no SQL FK, D1/BDD-28)."""
+
+    __tablename__ = "oauth_consent_pending"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, index=True)
+    client_id: str = Field(..., max_length=128, index=True)
+    redirect_uri: str = Field(..., max_length=2000)
+    scope: str = Field(default="", max_length=500)
+    state: str | None = Field(default=None, max_length=500)
+    code_challenge: str | None = Field(default=None, max_length=256)
+    code_challenge_method: str | None = Field(default=None, max_length=16)
+    csrf_token_hash: str = Field(..., max_length=64, unique=True, index=True)
+    status: str = Field(default="pending", max_length=32)
+    auth_code_hash: str | None = Field(default=None, max_length=64, index=True)
+    grant_id: int | None = Field(default=None, index=True)
+    code_used_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    expires_at: datetime = Field(
+        ...,
+        sa_column=Column(DateTime(timezone=False), nullable=False),
+    )
+    consumed_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
+    created_at: datetime = Field(
+        default_factory=now_utc,
+        sa_column=Column(
+            DateTime(timezone=False),
+            nullable=False,
+            server_default=text("CURRENT_TIMESTAMP"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<OAuthConsentPending(id={self.id}, client_id={self.client_id!r}, status={self.status!r})>"
 
 
 # Additional indexes

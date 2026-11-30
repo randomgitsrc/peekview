@@ -263,7 +263,10 @@ class TestBDD4FTSSyncAfterFileChanges:
 
         full = entry_service.get_entry("config")
         file_id = full.files[0].id
-        entry_service.update_entry("config", remove_file_ids=[file_id])
+        # TPV0107: ownerless entries need a credential context (see test_entry_service).
+        entry_service.update_entry(
+            "config", remove_file_ids=[file_id], is_api_key_auth=True
+        )
 
         found = entry_service.list_entries(q="database_url")
         assert len(found.items) == 0
@@ -285,6 +288,7 @@ class TestBDD4FTSSyncAfterFileChanges:
                     "content": "def flask_route(): pass",
                 }
             ],
+            is_api_key_auth=True,
         )
 
         found = entry_service.list_entries(q="flask_route")
@@ -305,7 +309,9 @@ class TestBDD4FTSSyncAfterFileChanges:
         found = entry_service.list_entries(q="django_orm")
         assert len(found.items) == 1
 
-        entry_service.update_entry("update-summary", summary="Updated summary")
+        entry_service.update_entry(
+            "update-summary", summary="Updated summary", is_api_key_auth=True
+        )
 
         found = entry_service.list_entries(q="django_orm")
         assert len(found.items) == 1

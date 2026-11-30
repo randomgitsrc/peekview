@@ -27,6 +27,7 @@
         <ProfileTab v-if="activeTab === 'profile'" />
         <SecurityTab v-else-if="activeTab === 'security'" />
         <ApiKeySettingsTab v-else-if="activeTab === 'apikeys'" />
+        <AuthorizedAppsTab v-else-if="activeTab === 'authorized-apps'" />
         <UserManagerTab v-else-if="activeTab === 'user-manager'" />
       </div>
 
@@ -43,6 +44,10 @@
           <h2 class="mobile-section-title">API Keys</h2>
           <ApiKeySettingsTab />
         </section>
+        <section class="mobile-section" data-testid="mobile-section-authorized-apps">
+          <h2 class="mobile-section-title">已授权应用</h2>
+          <AuthorizedAppsTab />
+        </section>
         <section v-if="isAdmin" class="mobile-section">
           <h2 class="mobile-section-title">用户管理</h2>
           <UserManagerTab />
@@ -53,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
@@ -61,6 +66,7 @@ import ThemeToggle from '@/components/ThemeToggle.vue'
 import ProfileTab from '@/components/settings/ProfileTab.vue'
 import SecurityTab from '@/components/settings/SecurityTab.vue'
 import ApiKeySettingsTab from '@/components/settings/ApiKeySettingsTab.vue'
+import AuthorizedAppsTab from '@/components/settings/AuthorizedAppsTab.vue'
 import UserManagerTab from '@/components/settings/UserManagerTab.vue'
 
 const authStore = useAuthStore()
@@ -69,7 +75,7 @@ const { isAdmin } = storeToRefs(authStore)
 const route = useRoute()
 const router = useRouter()
 
-const validTabs = ['profile', 'security', 'apikeys', 'user-manager'] as const
+const validTabs = ['profile', 'security', 'apikeys', 'authorized-apps', 'user-manager'] as const
 type TabName = typeof validTabs[number]
 
 const tabs = computed(() => {
@@ -77,18 +83,27 @@ const tabs = computed(() => {
     { key: 'profile', label: 'Profile' },
     { key: 'security', label: 'Security' },
     { key: 'apikeys', label: 'API Keys' },
+    { key: 'authorized-apps', label: 'Authorized Apps' },
   ]
   if (isAdmin.value) base.push({ key: 'user-manager', label: '用户管理' })
   return base
 })
 
+function resolveTab(tab: string | undefined | null): TabName {
+  if (tab === 'user-manager' && !isAdmin.value) return 'profile'
+  return validTabs.includes(tab as TabName) ? (tab as TabName) : 'profile'
+}
+
+const tabOverride = ref<TabName | null>(null)
+
+watch(() => route.query.tab, () => {
+  tabOverride.value = null
+})
+
 const activeTab = computed<TabName>({
-  get: () => {
-    const tab = route.query.tab as string
-    if (tab === 'user-manager' && !isAdmin.value) return 'profile'
-    return validTabs.includes(tab as TabName) ? (tab as TabName) : 'profile'
-  },
+  get: () => resolveTab(tabOverride.value ?? (route.query.tab as string)),
   set: (tab: TabName) => {
+    tabOverride.value = tab
     router.replace({ query: { tab } })
   },
 })

@@ -130,6 +130,45 @@ def create_entry(token: str, slug: str, meta: dict, files: list[dict]) -> dict |
     return r.json()
 
 
+def seed_oauth_client(admin_token: str | None) -> None:
+    """Idempotently pre-register the public PKCE client used by the E2E OAuth flow.
+
+    The E2E suite (e2e/tpv0107-auth-oauth.spec.ts) requires ``client_id='mcp'`` to
+    exist after ``make debug-seed`` so that BDD-44 (manual-experience path: seeded
+    data -> non-empty "authorized apps" page) is executable. Registration goes
+    through the admin API rather than direct DB writes, matching the rest of this
+    script's HTTP-only contract.
+    """
+    if admin_token is None:
+        print("  SKIP oauth client: admin token unavailable")
+        return
+
+    payload = {
+        "client_id": "mcp",
+        "client_name": "PeekView MCP Server",
+        "redirect_uris": ["http://127.0.0.1:8889/callback"],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "token_endpoint_auth_method": "none",
+    }
+    try:
+        r = requests.post(
+            f"{BASE}/api/v1/admin/oauth/clients",
+            json=payload,
+            headers={"Authorization": f"Bearer {admin_token}"},
+            timeout=10,
+        )
+        if r.ok:
+            # 201 on first creation, 200 when the client already exists (idempotent).
+            print(f"  OK   oauth client 'mcp': registered ({r.status_code})")
+        elif r.status_code == 403:
+            # OAuth disabled on this instance, or the account is not an admin.
+            print("  SKIP oauth client 'mcp': OAuth disabled or caller is not an admin")
+        else:
+            print(f"  WARN oauth client 'mcp': {r.status_code} {r.text[:80]}")
+    except Exception as e:  # seeding must stay best-effort
+        print(f"  WARN oauth client 'mcp': {e}")
+
+
 def sync_team(owner_token: str, slug: str, team_slug: str) -> None:
     """Ensure an existing seed entry is assigned to the given team (idempotent PATCH)."""
     try:
@@ -298,6 +337,8 @@ def main():
     print("Teams: frontend-team (alice owned, bob joined) / backend-solo (carol owned)")
     print("Users: alice/bob/carol/dave (password: testpass123, dave disabled)")
     print(f"Entries: {len(entry_dirs)} loaded from seed-data/")
+
+    seed_oauth_client(alice)
 
 
 if __name__ == "__main__":

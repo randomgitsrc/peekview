@@ -24,6 +24,9 @@ from peekview.models import (
     TeamSummary,
     User,
 )
+from peekview.security.access_decision import decide, raise_for_decision
+from peekview.security.credential import SESSION_FULL_SCOPES, Credential, CredentialKind
+from peekview.security.resource_policy import Resource, ResourceKind
 
 TEAM_NAME_MAX = 64
 SLUG_PATTERN = re.compile(r"^[a-z0-9_-]+$")
@@ -33,6 +36,40 @@ def _slugify(name: str) -> str:
     """Best-effort slug from a team name (lowercase, hyphens for spaces)."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug or "team"
+
+
+def _fallback_credential(
+    session: Session | None,
+    user_id: int | None,
+    *,
+    is_admin: bool = False,
+) -> Credential | None:
+    if user_id is None:
+        return None
+    user = session.get(User, user_id) if session is not None else None
+    if user is None:
+        user = User(
+            id=user_id,
+            username=f"user-{user_id}",
+            password_hash="",
+            is_active=True,
+            is_admin=is_admin,
+        )
+    elif is_admin and not user.is_admin:
+        user = User(
+            id=user.id,
+            username=user.username,
+            password_hash=user.password_hash,
+            is_active=user.is_active,
+            is_admin=True,
+        )
+    return Credential(
+        kind=CredentialKind.SESSION_JWT,
+        material="",
+        user_id=user.id,
+        user=user,
+        scopes=SESSION_FULL_SCOPES,
+    )
 
 
 class TeamService:
@@ -47,13 +84,25 @@ class TeamService:
             raise NotFoundError(f"Team not found: {slug}")
         return team
 
-    def create_team(self, name: str, owner_id: int) -> TeamDetail:
+    def create_team(
+        self,
+        name: str,
+        owner_id: int,
+        credential: Credential | None = None,
+    ) -> TeamDetail:
         name = (name or "").strip()
         if not name:
             raise ValidationError("Team name is required")
         if len(name) > TEAM_NAME_MAX:
             raise ValidationError(f"Team name exceeds max length ({TEAM_NAME_MAX})")
         with Session(self.engine) as session:
+            cred = credential or _fallback_credential(session, owner_id)
+            decision = decide(
+                cred,
+                "write",
+                Resource.for_container(owner_id=owner_id, team_id=None),
+            )
+            raise_for_decision(decision, ResourceKind.CONTAINER)
             slug = _slugify(name)
             base_slug = slug
             n = 1
@@ -79,19 +128,38 @@ class TeamService:
                     n += 1
             return self._build_detail(session, team)
 
-    def get_team(self, slug: str, current_user_id: int, is_admin: bool = False) -> TeamDetail:
+    def get_team(
+        self,
+        slug: str,
+        current_user_id: int,
+        is_admin: bool = False,
+        credential: Credential | None = None,
+    ) -> TeamDetail:
         """Team detail — owner or member only (404 otherwise)."""
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            if not is_admin and team.owner_id != current_user_id and not self._is_member(
-                session, team.id, current_user_id
-            ):
-                raise NotFoundError(f"Team not found: {slug}")
+            is_member = self._is_member(session, team.id, current_user_id)
+            cred = credential or _fallback_credential(
+                session, current_user_id, is_admin=is_admin
+            )
+            decision = decide(
+                cred,
+                "read",
+                Resource.for_team(team, is_team_member=is_member),
+            )
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
             return self._build_detail(session, team)
 
-    def list_teams(self, current_user_id: int) -> TeamsListResponse:
+    def list_teams(
+        self,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> TeamsListResponse:
         """owned + joined partitions for the current user."""
         with Session(self.engine) as session:
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(cred, "read", resource=None)
+            raise_for_decision(decision, ResourceKind.TEAM)
             owned = session.exec(
                 select(Team).where(Team.owner_id == current_user_id).order_by(Team.created_at)
             ).all()
@@ -109,7 +177,13 @@ class TeamService:
                 joined=[self._summary(session, t) for t in joined_teams],
             )
 
-    def rename_team(self, slug: str, name: str, current_user_id: int) -> TeamDetail:
+    def rename_team(
+        self,
+        slug: str,
+        name: str,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> TeamDetail:
         name = (name or "").strip()
         if not name:
             raise ValidationError("Team name is required")
@@ -117,7 +191,9 @@ class TeamService:
             raise ValidationError(f"Team name exceeds max length ({TEAM_NAME_MAX})")
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            self._assert_owner(team, current_user_id, slug)
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(cred, "write", Resource.for_team(team))
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
             dup = session.exec(
                 select(Team).where(Team.owner_id == current_user_id, Team.name == name)
             ).first()
@@ -130,17 +206,32 @@ class TeamService:
             session.refresh(team)
             return self._build_detail(session, team)
 
-    def delete_team(self, slug: str, current_user_id: int) -> None:
+    def delete_team(
+        self,
+        slug: str,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> None:
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            self._assert_owner(team, current_user_id, slug)
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(cred, "delete", Resource.for_team(team))
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
             session.delete(team)
             session.commit()
 
-    def add_member(self, slug: str, username: str, current_user_id: int) -> TeamDetail:
+    def add_member(
+        self,
+        slug: str,
+        username: str,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> TeamDetail:
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            self._assert_owner(team, current_user_id, slug)
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(cred, "write", Resource.for_team(team))
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
             user = session.exec(select(User).where(User.username == username)).first()
             if not user:
                 raise NotFoundError(f"User not found: {username}")
@@ -160,10 +251,18 @@ class TeamService:
             session.refresh(team)
             return self._build_detail(session, team)
 
-    def remove_member(self, slug: str, member_user_id: int, current_user_id: int) -> TeamDetail:
+    def remove_member(
+        self,
+        slug: str,
+        member_user_id: int,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> TeamDetail:
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            self._assert_owner(team, current_user_id, slug)
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(cred, "write", Resource.for_team(team))
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
             if member_user_id == team.owner_id:
                 raise ValidationError("Cannot remove the team owner")
             membership = session.exec(
@@ -178,17 +277,30 @@ class TeamService:
             session.refresh(team)
             return self._build_detail(session, team)
 
-    def leave_team(self, slug: str, current_user_id: int) -> None:
+    def leave_team(
+        self,
+        slug: str,
+        current_user_id: int,
+        credential: Credential | None = None,
+    ) -> None:
         """Self-exit a team. Owner cannot leave (must delete instead)."""
         with Session(self.engine) as session:
             team = self._resolve_team(session, slug)
-            if team.owner_id == current_user_id:
-                raise ValidationError("The team owner cannot leave; delete the team instead")
             membership = session.exec(
                 select(TeamMember).where(
                     TeamMember.team_id == team.id, TeamMember.user_id == current_user_id
                 )
             ).first()
+            cred = credential or _fallback_credential(session, current_user_id)
+            decision = decide(
+                cred,
+                "write",
+                Resource.for_team(team, is_team_member=membership is not None),
+                tier="read",
+            )
+            raise_for_decision(decision, ResourceKind.TEAM, message=f"Team not found: {slug}")
+            if team.owner_id == current_user_id:
+                raise ValidationError("The team owner cannot leave; delete the team instead")
             if not membership:
                 raise NotFoundError(f"Team not found: {slug}")
             session.delete(membership)
@@ -213,10 +325,6 @@ class TeamService:
             ).first()
             is not None
         )
-
-    def _assert_owner(self, team: Team, current_user_id: int, slug: str) -> None:
-        if team.owner_id != current_user_id:
-            raise NotFoundError(f"Team not found: {slug}")
 
     def _member_count(self, session: Session, team_id: int) -> int:
         return session.exec(

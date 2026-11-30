@@ -31,13 +31,18 @@ def _count_function_defs(func_name: str) -> tuple[int, list[str]]:
     return len(files_with_def), files_with_def
 
 
-# BDD-11: _looks_like_jwt 函数全局唯一
+# BDD-11: 凭证判别入口 classify 全局唯一（_looks_like_jwt 已移除收敛）
 def test_bdd_11_looks_like_jwt_unique():
-    """BDD-11: _looks_like_jwt 函数在整个 backend/ 中只存在 1 份定义."""
-    count, files = _count_function_defs("_looks_like_jwt")
-    assert count == 1, (
-        f"BDD-11: _looks_like_jwt found {count} definitions (expected 1): {files}"
+    """BDD-11: _looks_like_jwt 已完全移除，统一判别函数 classify 在 backend/ 中只存在 1 份定义."""
+    legacy_count, legacy_files = _count_function_defs("_looks_like_jwt")
+    assert legacy_count == 0, (
+        f"BDD-11: _looks_like_jwt should be removed (expected 0), found {legacy_count}: {legacy_files}"
     )
+    count, files = _count_function_defs("classify")
+    assert count == 1, (
+        f"BDD-11: classify found {count} definitions (expected 1): {files}"
+    )
+    assert files == ["security/credential.py"], f"unexpected classify location: {files}"
 
 
 # BDD-12: _is_global_api_key_auth 函数全局唯一

@@ -65,3 +65,69 @@ def set_entries_rate_limit(limit: str) -> None:
         return limit
 
     logger.info(f"Entries rate limit set to {limit}")
+
+
+def _oauth_token_limit_provider() -> str:
+    return "30/minute"
+
+
+def _oauth_consent_limit_provider() -> str:
+    return "30/minute"
+
+
+def _oauth_admin_limit_provider() -> str:
+    return "30/minute"
+
+
+def oauth_token_rate_limit() -> str:
+    """Dynamic rate limit for the AS token/revoke endpoints."""
+    return _oauth_token_limit_provider()
+
+
+def oauth_consent_rate_limit() -> str:
+    """Dynamic rate limit for the consent-context / consent submission endpoints."""
+    return _oauth_consent_limit_provider()
+
+
+def oauth_admin_rate_limit() -> str:
+    """Dynamic rate limit for admin OAuth client management endpoints."""
+    return _oauth_admin_limit_provider()
+
+
+def set_oauth_token_rate_limit(limit: str) -> None:
+    """Update the AS token endpoint rate limit at runtime."""
+    global _oauth_token_limit_provider
+
+    def _oauth_token_limit_provider():
+        return limit
+
+    logger.info(f"OAuth token rate limit set to {limit}")
+
+
+def set_oauth_consent_rate_limit(limit: str) -> None:
+    """Update the consent endpoint rate limit at runtime."""
+    global _oauth_consent_limit_provider
+
+    def _oauth_consent_limit_provider():
+        return limit
+
+    logger.info(f"OAuth consent rate limit set to {limit}")
+
+
+def set_oauth_admin_rate_limit(limit: str) -> None:
+    """Update the admin OAuth client endpoint rate limit at runtime."""
+    global _oauth_admin_limit_provider
+
+    def _oauth_admin_limit_provider():
+        return limit
+
+    logger.info(f"OAuth admin rate limit set to {limit}")
+
+
+def _oauth_introspect_limit_provider() -> str:
+    return "120/minute"
+
+
+def oauth_introspect_rate_limit() -> str:
+    """Dynamic rate limit for the first-party token introspection endpoint."""
+    return _oauth_introspect_limit_provider()

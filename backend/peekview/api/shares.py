@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
+from peekview.api._shared import _user_or_master_credential
 from peekview.auth import require_auth
 from peekview.models import ShareCreateRequest, ShareRevokeRequest, User
 
@@ -31,6 +32,7 @@ async def create_share(
         expires_in=expires_in,
         max_views=data.max_views,
         is_admin=is_admin,
+        credential=_user_or_master_credential(request, current_user),
     )
 
 
@@ -46,6 +48,7 @@ async def list_shares(
         slug=slug,
         current_user_id=current_user.id,
         is_admin=is_admin,
+        credential=_user_or_master_credential(request, current_user),
     )
 
 
@@ -63,5 +66,6 @@ async def revoke_shares(
         current_user_id=current_user.id,
         share_ids=data.share_ids,
         is_admin=is_admin,
+        credential=_user_or_master_credential(request, current_user),
     )
     return {"revoked_count": revoked_count}

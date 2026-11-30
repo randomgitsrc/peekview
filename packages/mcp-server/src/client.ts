@@ -1,6 +1,8 @@
 /**
- * PeekView API HTTP Client - user token passthrough
+ * PeekView API HTTP Client - OAuth downstream token exchange & API key auth
  */
+import { CREDENTIAL_PREFIXES } from './credential.js';
+import { defaultOAuthStatePath, PeekViewOAuthClientProvider } from './oauth-provider.js';
 import { PeekViewApiError } from './types.js';
 import type {
   CreateEntryRequest,
@@ -10,22 +12,408 @@ import type {
   TeamListResponse,
 } from './types.js';
 
-interface ClientConfig {
+export interface ClientConfig {
   peekviewUrl: string;
+  oauthEnabled?: boolean;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
+  oauthRefreshToken?: string;
+  oauthTokenEndpoint?: string;
+  /**
+   * Where the rotated refresh/access token state is persisted so a restart does
+   * not replay an already-rotated refresh token (which the AS treats as replay
+   * and answers by revoking the whole grant chain).
+   * Defaults to ~/.peekview/mcp-oauth-state.json when OAuth is enabled.
+   */
+  oauthStatePath?: string;
+  /**
+   * First-party `pv_` API key used as the *caller* when introspecting a
+   * client-provided OAuth access token. The introspection endpoint is
+   * first-party-only by design (an `at_` token may not call it), so an
+   * OAuth-only MCP deployment must supply this to validate inbound tokens.
+   */
+  apiKey?: string;
+}
+
+/** A downstream (aud=peekview-api) credential plus the identity it was minted for. */
+interface DownstreamGrant {
+  accessToken: string;
+  expiresAt: number;
+  userId: number;
+  username: string;
+}
+
+export interface OAuthIdentity {
+  id: number;
+  username: string;
 }
 
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const MAX_ERROR_BYTES = 1024 * 1024;
 
+/** Renew this long before the downstream access token actually expires. */
+const DOWNSTREAM_EXPIRY_SKEW_MS = 60_000;
+
 export class PeekViewClient {
   private baseUrl: string;
+  private oauthEnabled: boolean;
+  private oauthClientId?: string;
+  private oauthClientSecret?: string;
+  private oauthRefreshToken?: string;
+  private apiKey?: string;
+  private oauthTokenEndpoint?: string;
+  private currentGrant: DownstreamGrant | null = null;
+  private exchangeInFlight: Promise<DownstreamGrant | null> | null = null;
+  private issuedDownstreamTokens = new Set<string>();
+  private oauthProvider?: PeekViewOAuthClientProvider;
 
   constructor(config: ClientConfig) {
     this.baseUrl = config.peekviewUrl;
+    this.oauthEnabled = config.oauthEnabled === true;
+    this.oauthClientId = config.oauthClientId;
+    this.oauthClientSecret = config.oauthClientSecret;
+    this.oauthRefreshToken = config.oauthRefreshToken;
+    this.apiKey = config.apiKey;
+    this.oauthTokenEndpoint = config.oauthTokenEndpoint;
+
+    if (this.oauthEnabled || this.oauthClientId) {
+      const stateFilePath = this.oauthEnabled
+        ? (config.oauthStatePath ?? defaultOAuthStatePath())
+        : undefined;
+      this.oauthProvider = new PeekViewOAuthClientProvider({
+        redirectUrl: undefined,
+        clientMetadata: {
+          client_name: 'PeekView MCP Server',
+          redirect_uris: [],
+        },
+        clientInformation: this.oauthClientId
+          ? { client_id: this.oauthClientId }
+          : undefined,
+        ...(stateFilePath ? { stateFilePath, clientId: this.oauthClientId } : {}),
+      });
+    }
   }
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  private async discoverTokenEndpoint(): Promise<string> {
+    if (this.oauthTokenEndpoint) {
+      return this.oauthTokenEndpoint;
+    }
+
+    const fallback = `${this.baseUrl}/oauth/token`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`${this.baseUrl}/.well-known/oauth-authorization-server`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return fallback;
+      }
+      const metadata = (await res.json()) as { token_endpoint?: unknown };
+      if (typeof metadata?.token_endpoint === 'string' && metadata.token_endpoint.length > 0) {
+        this.oauthTokenEndpoint = metadata.token_endpoint;
+        return this.oauthTokenEndpoint;
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  /** Refresh token to spend on the next exchange: rotated value first, config as fallback. */
+  private async currentRefreshToken(): Promise<string | undefined> {
+    if (this.oauthProvider) {
+      const tokens = await this.oauthProvider.tokens();
+      if (tokens?.refresh_token) {
+        return tokens.refresh_token;
+      }
+    }
+    return this.oauthRefreshToken;
+  }
+
+  /**
+   * Exchange the MCP Server's refresh token for an aud=peekview-api access token.
+   *
+   * Single-flight: concurrent callers share one in-flight exchange, because the
+   * AS rotates the refresh token on every call and treats a second use of the
+   * old value as replay (revoking the whole grant chain).
+   */
+  private async getDownstreamGrant(): Promise<DownstreamGrant | null> {
+    const cached = this.currentGrant;
+    if (cached && cached.expiresAt - DOWNSTREAM_EXPIRY_SKEW_MS > Date.now()) {
+      return cached;
+    }
+
+    if (this.exchangeInFlight) {
+      return this.exchangeInFlight;
+    }
+
+    const inFlight = (async () => {
+      try {
+        const granted = await this.exchangeDownstreamToken();
+        this.currentGrant = granted;
+        return granted;
+      } finally {
+        this.exchangeInFlight = null;
+      }
+    })();
+
+    this.exchangeInFlight = inFlight;
+    return inFlight;
+  }
+
+  private async exchangeDownstreamToken(): Promise<DownstreamGrant | null> {
+    const attempted = await this.currentRefreshToken();
+    if (!attempted) {
+      return null;
+    }
+    const first = await this.postTokenRequest(attempted);
+    if (first) {
+      return first;
+    }
+
+    // A second process may have rotated the refresh token on disk meanwhile;
+    // retrying once with the refreshed value beats replaying a dead token.
+    if (!this.oauthProvider || !this.oauthProvider.stateFilePath) {
+      return null;
+    }
+    const reloaded = await this.oauthProvider.reloadTokensFromState();
+    const next = reloaded?.refresh_token;
+    if (!next || next === attempted) {
+      return null;
+    }
+    return this.postTokenRequest(next);
+  }
+
+  private async postTokenRequest(refreshToken: string): Promise<DownstreamGrant | null> {
+    const tokenEndpoint = await this.discoverTokenEndpoint();
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
+    if (this.oauthClientId) {
+      body.set('client_id', this.oauthClientId);
+    }
+    if (this.oauthClientSecret) {
+      body.set('client_secret', this.oauthClientSecret);
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-PeekView-Source': 'mcp',
+        },
+        body: body.toString(),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        return null;
+      }
+      const data = (await res.json()) as {
+        access_token?: unknown;
+        token_type?: unknown;
+        expires_in?: unknown;
+        refresh_token?: unknown;
+        scope?: unknown;
+      };
+      if (typeof data?.access_token !== 'string' || data.access_token.length === 0) {
+        return null;
+      }
+
+      const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+      const rotatedAccessToken = data.access_token;
+      this.issuedDownstreamTokens.add(rotatedAccessToken);
+
+      if (typeof data.refresh_token === 'string' && data.refresh_token.length > 0) {
+        this.oauthRefreshToken = data.refresh_token;
+      }
+      if (this.oauthProvider) {
+        await this.oauthProvider.saveTokens({
+          access_token: rotatedAccessToken,
+          token_type: typeof data.token_type === 'string' ? data.token_type : 'Bearer',
+          expires_in: expiresIn,
+          ...(typeof data.refresh_token === 'string' ? { refresh_token: data.refresh_token } : {}),
+          ...(typeof data.scope === 'string' ? { scope: data.scope } : {}),
+        });
+      }
+
+      return {
+        accessToken: rotatedAccessToken,
+        expiresAt: Date.now() + expiresIn * 1000,
+        userId: -1,
+        username: '',
+      };
+    } catch (e) {
+      clearTimeout(timeout);
+      if (e instanceof Error && e.name === 'AbortError') {
+        throw new Error('PeekView connection timeout during token validation');
+      }
+      return null;
+    }
+  }
+
+  /** Strictly validate a credential against the backend, returning its owner. */
+  private async fetchUserMe(bearerToken: string): Promise<OAuthIdentity | null> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/auth/me`, {
+        headers: { 'Authorization': `Bearer ${bearerToken}` },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        return null;
+      }
+      const user = await res.json();
+      return { id: user.id, username: user.username };
+    } catch (e) {
+      clearTimeout(timeout);
+      if (e instanceof Error && e.name === 'AbortError') {
+        throw new Error('PeekView connection timeout during token validation');
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Validate an inbound OAuth access token through the first-party introspection
+   * endpoint.
+   *
+   * The token under inspection travels in the request **body**; the caller
+   * authenticates with `callerToken`, which is this MCP server's own downstream
+   * credential. This keeps the MCP "no pass-through" rule intact while still
+   * letting the backend perform the authoritative check (signature, exp, aud,
+   * iss, DB state, scope intersection). Returns null for any inactive token.
+   */
+  private async introspectToken(
+    tokenUnderInspection: string,
+    callerToken: string,
+  ): Promise<OAuthIdentity | null> {
+    if (tokenUnderInspection === callerToken) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/auth/oauth/introspect`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${callerToken}`,
+          'X-PeekView-Source': 'mcp',
+        },
+        body: JSON.stringify({ token: tokenUnderInspection }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        return null;
+      }
+      const data = (await res.json()) as {
+        active?: unknown;
+        user_id?: unknown;
+        username?: unknown;
+      };
+      if (data?.active !== true) {
+        return null;
+      }
+      if (typeof data.user_id !== 'number' || typeof data.username !== 'string') {
+        return null;
+      }
+      return { id: data.user_id, username: data.username };
+    } catch (e) {
+      clearTimeout(timeout);
+      if (e instanceof Error && e.name === 'AbortError') {
+        throw new Error('PeekView connection timeout during token introspection');
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Authenticate an inbound `at_` token.
+   *
+   * The inbound token is verified by the backend first (signature, exp, aud,
+   * issuer and DB state) — an arbitrary `at_`-shaped string must never be
+   * enough. Only then is a downstream credential obtained, and the identity it
+   * resolves to must match the identity the inbound token was validated as.
+   */
+  async authenticateOAuthToken(
+    incomingOAuthToken: string,
+  ): Promise<{ id: number; username: string; downstreamToken: string } | null> {
+    // The introspection endpoint is first-party-only: an `at_` token is rejected
+    // there by the permission model, so the caller credential must be a `pv_`
+    // API key. Without one, OAuth mode cannot validate inbound tokens at all —
+    // fail loudly rather than appearing to work.
+    if (!this.apiKey) {
+      throw new Error(
+        'OAuth mode requires PEEKVIEW_API_KEY (a pv_ key) to introspect client tokens; ' +
+          'the introspection endpoint rejects OAuth tokens as callers',
+      );
+    }
+
+    const grant = await this.getDownstreamGrant();
+    if (!grant) {
+      return null;
+    }
+
+    // MCP 2026-07-28: "The MCP server MUST NOT pass through the token it received
+    // from the MCP client." So the inbound token is NEVER sent as a Bearer
+    // credential. Instead this server authenticates as itself (`pv_` key) and
+    // hands the token under inspection to the introspection endpoint in the body.
+    const inboundUser = await this.introspectToken(incomingOAuthToken, this.apiKey);
+    if (!inboundUser) {
+      return null;
+    }
+
+    let downstreamUser: OAuthIdentity | null =
+      grant.userId >= 0 ? { id: grant.userId, username: grant.username } : null;
+    if (!downstreamUser) {
+      downstreamUser = await this.fetchUserMe(grant.accessToken);
+      if (!downstreamUser) {
+        this.currentGrant = null;
+        return null;
+      }
+      this.currentGrant = { ...grant, ...downstreamUser };
+    }
+
+    if (downstreamUser.id !== inboundUser.id) {
+      return null;
+    }
+
+    return { id: inboundUser.id, username: inboundUser.username, downstreamToken: grant.accessToken };
+  }
+
+  /**
+   * Map the credential carried in a session onto the credential sent downstream.
+   * `at_` tokens are never forwarded verbatim; they are replaced by the cached
+   * downstream grant (BDD-34).
+   */
+  private async resolveOutboundToken(userToken: string): Promise<string> {
+    if (!userToken.startsWith(CREDENTIAL_PREFIXES.OAUTH_ACCESS_TOKEN)) {
+      return userToken;
+    }
+    if (this.issuedDownstreamTokens.has(userToken)) {
+      return userToken;
+    }
+    const grant = await this.getDownstreamGrant();
+    if (!grant) {
+      throw new PeekViewApiError(401, 'Invalid or expired OAuth access token');
+    }
+    return grant.accessToken;
   }
 
   private async request<T>(
@@ -33,10 +421,11 @@ export class PeekViewClient {
     options: RequestInit = {},
     userToken: string
   ): Promise<T> {
+    const outboundToken = await this.resolveOutboundToken(userToken);
     const url = `${this.baseUrl}${endpoint}`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${userToken}`,
+      'Authorization': `Bearer ${outboundToken}`,
       'X-PeekView-Source': 'mcp',
     };
 
@@ -129,25 +518,11 @@ export class PeekViewClient {
   }
 
   async validateToken(token: string): Promise<{ id: number; username: string } | null> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch(`${this.baseUrl}/api/v1/auth/me`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) return null;
-      const user = await res.json();
-      return { id: user.id, username: user.username };
-    } catch (e) {
-      clearTimeout(timeout);
-      // Distinguish timeout (503) from other errors
-      if (e instanceof Error && e.name === 'AbortError') {
-        throw new Error('PeekView connection timeout during token validation');
-      }
-      return null;
+    if (token.startsWith(CREDENTIAL_PREFIXES.OAUTH_ACCESS_TOKEN)) {
+      const auth = await this.authenticateOAuthToken(token);
+      return auth ? { id: auth.id, username: auth.username } : null;
     }
+    return this.fetchUserMe(token);
   }
 
   async createEntry(request: CreateEntryRequest, userToken: string): Promise<EntryResponse> {

@@ -8,8 +8,9 @@
 // 说明：本文件为 P3 纯红灯测试，未修改任何 src/ 生产代码或既有测试。
 // 使用 existsSync + 动态 import 加载待建模块，确保 Vitest 正常收集并产生 B 类 AssertionError 红灯。
 
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { http, HttpResponse } from 'msw';
@@ -26,8 +27,10 @@ const SRC_DIR = join(__dirname, '..', 'src');
 
 const BASE_URL = 'http://localhost:8080';
 const CLIENT_OAUTH_TOKEN = 'at_client_incoming_token';
+const FORGED_OAUTH_TOKEN = 'at_forged_never_issued';
 const DOWNSTREAM_API_TOKEN = 'at_downstream_api_token';
 const LEGACY_API_KEY = 'pv_legacy_valid_key';
+const MCP_INTROSPECTION_API_KEY = 'pv_mcp_introspector_key';
 
 const mockServer = setupServer();
 
@@ -60,20 +63,77 @@ function makeServerConfig(overrides: Record<string, unknown> = {}): ServerConfig
   } as ServerConfig;
 }
 
-function makeOAuthClient(): PeekViewClient {
+function makeOAuthClient(overrides: Record<string, unknown> = {}): PeekViewClient {
   return new PeekViewClient({
     peekviewUrl: BASE_URL,
     oauthEnabled: true,
     oauthClientId: 'mcp',
     oauthRefreshToken: 'rt_mcp_downstream_refresh',
+    apiKey: MCP_INTROSPECTION_API_KEY,
+    // Isolate persisted token state per client instance: several tests share one
+    // isolated HOME, so a module-level default path would leak rotated tokens.
+    oauthStatePath: join(
+      makeStateDir(),
+      `oauth-state-${Math.random().toString(36).slice(2)}.json`,
+    ),
+    ...overrides,
   } as ConstructorParameters<typeof PeekViewClient>[0] & Record<string, unknown>);
 }
 
+function makeStateDir(): string {
+  const dir = join(process.env.PEEKVIEW_MCP_TEST_HOME || tmpdir(), 'oauth-state');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Model the real backend's `/api/v1/auth/me`: every `at_` token the AS actually
+ * issued (the inbound client token and the exchanged downstream token) resolves
+ * to its owning user; anything else is 401.
+ */
 function setupDownstreamOAuthMocks(options?: {
   onAuthMe?: (authHeader: string | null) => void;
   onTokenExchange?: (bodyText: string) => void;
+  onIntrospect?: (bodyText: string, callerAuth: string | null) => void;
+  inboundUserId?: number;
+  downstreamUserId?: number;
+  inboundVerified?: boolean;
 }) {
+  const inboundUserId = options?.inboundUserId ?? 1;
+  const downstreamUserId = options?.downstreamUserId ?? 1;
   mockServer.use(
+    // First-party token introspection: the token under inspection arrives in the
+    // request BODY; the caller authenticates with its own downstream credential.
+    // This is the only path by which MCP may learn about a client-provided token.
+    http.post(`${BASE_URL}/api/v1/auth/oauth/introspect`, async ({ request: req }) => {
+      const text = await req.text();
+      const callerAuth = req.headers.get('Authorization');
+      options?.onIntrospect?.(text, callerAuth);
+
+      // Faithful to the real endpoint: it is FIRST-PARTY ONLY. An OAuth access
+      // token is rejected as a caller (403) by the permission model, so a mock
+      // that accepted one would hide the exact bug this test suite exists for.
+      const callerIsFirstParty =
+        callerAuth === `Bearer ${MCP_INTROSPECTION_API_KEY}` ||
+        callerAuth === `Bearer ${LEGACY_API_KEY}`;
+      if (!callerIsFirstParty) {
+        return HttpResponse.json(
+          { error: { code: 'FORBIDDEN', message: 'Credential scope does not permit this operation' } },
+          { status: 403 },
+        );
+      }
+
+      const body = JSON.parse(text) as { token?: unknown };
+      if (options?.inboundVerified === false || typeof body.token !== 'string') {
+        return HttpResponse.json({ active: false, user_id: null, username: null, scopes: [] });
+      }
+      return HttpResponse.json({
+        active: true,
+        user_id: inboundUserId,
+        username: inboundUserId === 1 ? 'alice' : 'bob',
+        scopes: ['read', 'write'],
+      });
+    }),
     http.get(`${BASE_URL}/.well-known/oauth-authorization-server`, () => {
       return HttpResponse.json({
         issuer: BASE_URL,
@@ -99,7 +159,19 @@ function setupDownstreamOAuthMocks(options?: {
     http.get(`${BASE_URL}/api/v1/auth/me`, ({ request: req }) => {
       const auth = req.headers.get('Authorization');
       options?.onAuthMe?.(auth);
-      if (auth === `Bearer ${DOWNSTREAM_API_TOKEN}` || auth === `Bearer ${LEGACY_API_KEY}`) {
+      const isDownstream = auth === `Bearer ${DOWNSTREAM_API_TOKEN}`;
+      if (isDownstream) {
+        return HttpResponse.json({
+          id: downstreamUserId,
+          username: downstreamUserId === 1 ? 'alice' : 'bob',
+          display_name: downstreamUserId === 1 ? 'Alice' : 'Bob',
+          is_active: true,
+          is_admin: false,
+          created_at: '2026-01-01T00:00:00Z',
+        });
+      }
+      // The inbound client token must NEVER be presented to /auth/me (no pass-through).
+      if (auth === `Bearer ${LEGACY_API_KEY}`) {
         return HttpResponse.json({
           id: 1,
           username: 'alice',
@@ -219,18 +291,74 @@ describe('BDD-33: MCP 与后端凭证判别一致性', () => {
       .send(INIT_REQUEST);
     expect(garbageRes.status).toBe(401);
   });
+
+  // ─── B1 回归（P4-review-eng BLOCKER-1）：入站 at_ token 必须经后端严格校验 ───
+
+  it('B1-1: 伪造 at_ token（从未签发）即使 refresh token 有效也返回 401', async () => {
+    const exchangedBodies: string[] = [];
+    setupDownstreamOAuthMocks({
+      inboundVerified: false, // 后端不认识这串 token（真实系统里签名/库状态校验失败）
+      onTokenExchange: (bodyText) => {
+        exchangedBodies.push(bodyText);
+      },
+    });
+
+    const client = makeOAuthClient();
+    const config = makeServerConfig({ oauthEnabled: true });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const res = await request(app)
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', `Bearer ${FORGED_OAUTH_TOKEN}`)
+      .send(INIT_REQUEST);
+
+    // 修复前：伪造 token 直接放行 ⇒ 200（以 alice 身份出站）
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/Invalid or expired OAuth access token/);
+    // The downstream exchange must use THIS server's own refresh token — never the
+    // client-supplied token (no pass-through anywhere in the flow).
+    expect(exchangedBodies.length).toBeGreaterThanOrEqual(1);
+    for (const body of exchangedBodies) {
+      expect(body).not.toContain(FORGED_OAUTH_TOKEN);
+    }
+  });
+
+  it('B1-2: 入站 token 校验通过但其 user 与换取结果不一致 ⇒ 401（防身份混淆）', async () => {
+    setupDownstreamOAuthMocks({
+      inboundUserId: 2, // bob
+      downstreamUserId: 1, // alice（MCP 配置的 refresh token 属主）
+    });
+
+    const client = makeOAuthClient();
+    const config = makeServerConfig({ oauthEnabled: true });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const res = await request(app)
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+      .send(INIT_REQUEST);
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/Invalid or expired OAuth access token/);
+  });
 });
 
 // ─── BDD-34: MCP Server 不把客户端凭证原样转发给下游 ─────────────────────────
 describe('BDD-34: 禁止 passthrough 客户端凭证', () => {
   it('BDD-34-1: POST /mcp 调用 list_entries 时出站 /api/v1/entries 与 /auth/me 均不原样转发客户端 at_ token', async () => {
-    let capturedMeAuth: string | null = null;
-    let capturedEntriesAuth: string | null = null;
+    // Record EVERY /auth/me call, not just the last one: a silent pass-through
+    // can happen on the first request and be masked by a later legitimate one.
+    const capturedMeAuths: string[] = [];
+    // Same reasoning as /auth/me: sample EVERY outbound call, because a silent
+    // pass-through on the first request would be masked by a later good one.
+    const capturedEntriesAuths: string[] = [];
     let tokenExchanged = false;
 
     setupDownstreamOAuthMocks({
       onAuthMe: (auth) => {
-        capturedMeAuth = auth;
+        if (auth !== null) capturedMeAuths.push(auth);
       },
       onTokenExchange: () => {
         tokenExchanged = true;
@@ -239,8 +367,12 @@ describe('BDD-34: 禁止 passthrough 客户端凭证', () => {
 
     mockServer.use(
       http.get(`${BASE_URL}/api/v1/entries`, ({ request: req }) => {
-        capturedEntriesAuth = req.headers.get('Authorization');
-        if (capturedEntriesAuth === `Bearer ${CLIENT_OAUTH_TOKEN}`) {
+        const auth = req.headers.get('Authorization');
+        if (auth !== null) capturedEntriesAuths.push(auth);
+        if (auth === `Bearer ${CLIENT_OAUTH_TOKEN}`) {
+          // Faithful to a real backend: a valid inbound token would be ACCEPTED
+          // here, so a pass-through returns data instead of erroring — which is
+          // exactly why the assertion below must check every call.
           return HttpResponse.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
         }
         return HttpResponse.json({
@@ -282,35 +414,73 @@ describe('BDD-34: 禁止 passthrough 客户端凭证', () => {
     expect(res.body.result?.isError).toBeFalsy();
     expect(res.body.result?.content?.[0]?.text).toContain('OAuth Listed Entry');
     expect(tokenExchanged).toBe(true);
-    expect(capturedMeAuth).not.toBe(`Bearer ${CLIENT_OAUTH_TOKEN}`);
-    expect(capturedEntriesAuth).not.toBe(`Bearer ${CLIENT_OAUTH_TOKEN}`);
-    expect(capturedEntriesAuth).toBe(`Bearer ${DOWNSTREAM_API_TOKEN}`);
+    expect(capturedMeAuths).not.toContain(`Bearer ${CLIENT_OAUTH_TOKEN}`);
+    expect(capturedEntriesAuths).not.toContain(`Bearer ${CLIENT_OAUTH_TOKEN}`);
+    expect(capturedEntriesAuths).toContain(`Bearer ${DOWNSTREAM_API_TOKEN}`);
+  });
+
+  it('BDD-34-4: 缺 PEEKVIEW_API_KEY 时 OAuth 模式快速失败且不被误报为后端故障', async () => {
+    let exchangeCount = 0;
+    setupDownstreamOAuthMocks({
+      onTokenExchange: () => {
+        exchangeCount += 1;
+      },
+    });
+
+    // OAuth mode but no first-party introspection key.
+    const client = new PeekViewClient({
+      peekviewUrl: BASE_URL,
+      oauthEnabled: true,
+      oauthClientId: 'mcp',
+      oauthRefreshToken: 'rt_mcp_downstream_refresh',
+      oauthStatePath: join(
+        makeStateDir(),
+        `oauth-state-${Math.random().toString(36).slice(2)}.json`,
+      ),
+    });
+    const config = makeServerConfig({ oauthEnabled: true });
+    const tools = createTools(client, config);
+    const app = createExpressApp(tools, config, client);
+
+    const res = await request(app)
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+      .send(INIT_REQUEST);
+
+    // Must NOT look like a transient backend outage (503) or a bad client token (401):
+    // this is a misconfiguration the operator has to fix.
+    expect(res.status).toBe(500);
+    expect(res.body.error).toMatch(/PEEKVIEW_API_KEY/);
+    expect(exchangeCount).toBe(0);
   });
 
   it('BDD-34-2: client.validateToken 对 OAuth token 不直接原样透传至 /api/v1/auth/me', async () => {
-    let capturedMeAuth: string | null = null;
+    const capturedMeAuths: string[] = [];
     setupDownstreamOAuthMocks({
       onAuthMe: (auth) => {
-        capturedMeAuth = auth;
+        if (auth !== null) capturedMeAuths.push(auth);
       },
     });
 
     const client = makeOAuthClient();
     const user = await client.validateToken(CLIENT_OAUTH_TOKEN);
 
-    expect(capturedMeAuth).not.toBe(`Bearer ${CLIENT_OAUTH_TOKEN}`);
-    expect(capturedMeAuth).toBe(`Bearer ${DOWNSTREAM_API_TOKEN}`);
+    // Whole-sequence assertion: the client token must never appear, even first.
+    expect(capturedMeAuths).not.toContain(`Bearer ${CLIENT_OAUTH_TOKEN}`);
+    expect(capturedMeAuths).toContain(`Bearer ${DOWNSTREAM_API_TOKEN}`);
     expect(user).toEqual({ id: 1, username: 'alice' });
   });
 
   it('BDD-34-3: POST /mcp 调用 get_entry (raw) 时出站使用换取的下游凭证，不透传客户端原始 token', async () => {
-    let capturedRawAuth: string | null = null;
+    const capturedRawAuths: string[] = [];
     setupDownstreamOAuthMocks();
 
     mockServer.use(
       http.get(`${BASE_URL}/api/v1/entries/priv-doc/raw`, ({ request: req }) => {
-        capturedRawAuth = req.headers.get('Authorization');
-        if (capturedRawAuth === `Bearer ${CLIENT_OAUTH_TOKEN}`) {
+        const auth = req.headers.get('Authorization');
+        if (auth !== null) capturedRawAuths.push(auth);
+        if (auth === `Bearer ${CLIENT_OAUTH_TOKEN}`) {
           return HttpResponse.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
         }
         return HttpResponse.json({
@@ -354,8 +524,8 @@ describe('BDD-34: 禁止 passthrough 客户端凭证', () => {
     expect(res.status).toBe(200);
     expect(res.body.result?.isError).toBeFalsy();
     expect(res.body.result?.content?.[0]?.text).toContain('secret text');
-    expect(capturedRawAuth).not.toBe(`Bearer ${CLIENT_OAUTH_TOKEN}`);
-    expect(capturedRawAuth).toBe(`Bearer ${DOWNSTREAM_API_TOKEN}`);
+    expect(capturedRawAuths).not.toContain(`Bearer ${CLIENT_OAUTH_TOKEN}`);
+    expect(capturedRawAuths).toContain(`Bearer ${DOWNSTREAM_API_TOKEN}`);
   });
 });
 
@@ -728,5 +898,148 @@ describe('BDD-37: STDIO 排除与部署场景配置及 pv_ 兼容', () => {
       .send(INIT_REQUEST);
     expect(pvRes.status).toBe(200);
     expect(pvRes.body.result).toBeDefined();
+  });
+});
+
+// ─── B2 回归（P4-review-eng BLOCKER-2）：换取一次 + 缓存复用 + 并发串行 + 持久化 ──
+describe('B2: 下游凭证换取一次并被复用（轮换与每请求换取互斥）', () => {
+  it('B2-1: 连续 3 次 /mcp 请求只触发 1 次 refresh token 换取', async () => {
+    let exchangeCount = 0;
+    setupDownstreamOAuthMocks({
+      onTokenExchange: () => {
+        exchangeCount += 1;
+      },
+    });
+    mockServer.use(
+      http.get(`${BASE_URL}/api/v1/entries`, () => {
+        return HttpResponse.json({ items: [], total: 0, page: 1, per_page: 20 });
+      }),
+    );
+
+    const client = makeOAuthClient();
+    const config = makeServerConfig({ oauthEnabled: true });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const call = (id: number) =>
+      request(app)
+        .post('/mcp')
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+        .send(
+          id === 1
+            ? INIT_REQUEST
+            : {
+                jsonrpc: '2.0',
+                id,
+                method: 'tools/call',
+                params: {
+                  name: 'list_entries',
+                  arguments: {},
+                },
+              },
+        );
+
+    const first = await call(1);
+    expect(first.status).toBe(200);
+    const second = await call(2);
+    expect(second.status).toBe(200);
+    const third = await call(3);
+    expect(third.status).toBe(200);
+
+    // 修复前：每次请求换取 1 次 ⇒ 3 次（并每次作废旧 refresh）
+    expect(exchangeCount).toBe(1);
+  });
+
+  it('B2-2: 并发 /mcp 请求共享同一次换取，不出现 400 且只换取 1 次', async () => {
+    let exchangeCount = 0;
+    setupDownstreamOAuthMocks({
+      onTokenExchange: () => {
+        exchangeCount += 1;
+      },
+    });
+
+    const client = makeOAuthClient();
+    const config = makeServerConfig({ oauthEnabled: true });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const callTool = (id: number) =>
+      request(app)
+        .post('/mcp')
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+        .send({
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name: 'list_entries', arguments: {} },
+        });
+
+    mockServer.use(
+      http.get(`${BASE_URL}/api/v1/entries`, () => {
+        return HttpResponse.json({ items: [], total: 0, page: 1, per_page: 20 });
+      }),
+    );
+
+    const results = await Promise.all([callTool(11), callTool(12)]);
+    const statuses = results.map((r) => r.status).sort();
+
+    // 修复前：两次并发各换一次 ⇒ 第二次 400 invalid_grant，并吊销整条 grant 链
+    expect(statuses).toEqual([200, 200]);
+    expect(exchangeCount).toBe(1);
+  });
+
+  it('B2-3: 换取得到的 refresh token 持久化落盘，可被新进程复用（重启不重放旧值）', async () => {
+    setupDownstreamOAuthMocks();
+
+    const statePath = join(
+      makeStateDir(),
+      `oauth-state-persist-${Math.random().toString(36).slice(2)}.json`,
+    );
+
+    const first = makeOAuthClient({ oauthStatePath: statePath });
+    const firstConfig = makeServerConfig({ oauthEnabled: true });
+    const firstApp = createExpressApp(createTools(first, firstConfig), firstConfig, first);
+
+    const initRes = await request(firstApp)
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+      .send(INIT_REQUEST);
+    expect(initRes.status).toBe(200);
+
+    // 轮换后的 refresh token 必须已落盘（修复前只存内存）
+    expect(existsSync(statePath)).toBe(true);
+    const persisted = JSON.parse(readFileSync(statePath, 'utf-8')) as {
+      refresh_token?: string;
+      client_id?: string;
+    };
+    expect(persisted.refresh_token).toBe('rt_mcp_downstream_rotated');
+    expect(persisted.client_id).toBe('mcp');
+
+    // 模拟重启：全新 client 实例读取同一状态文件 ⇒ 用新 refresh 换取，而非配置里的旧值
+    const spentRefreshTokens: string[] = [];
+    setupDownstreamOAuthMocks({
+      onTokenExchange: (bodyText) => {
+        spentRefreshTokens.push(new URLSearchParams(bodyText).get('refresh_token') ?? '');
+      },
+    });
+
+    const restarted = makeOAuthClient({ oauthStatePath: statePath });
+    const restartedConfig = makeServerConfig({ oauthEnabled: true });
+    const restartedApp = createExpressApp(
+      createTools(restarted, restartedConfig),
+      restartedConfig,
+      restarted,
+    );
+
+    const afterRestart = await request(restartedApp)
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+      .send(INIT_REQUEST);
+
+    expect(afterRestart.status).toBe(200);
+    expect(spentRefreshTokens).toContain('rt_mcp_downstream_rotated');
+    expect(spentRefreshTokens).not.toContain('rt_mcp_downstream_refresh');
   });
 });
