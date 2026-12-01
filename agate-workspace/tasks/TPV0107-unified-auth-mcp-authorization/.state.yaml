@@ -1,19 +1,17 @@
 task_id: TPV0107
-phase: P8
+phase: READY
 retries:
-  # 如实补记（复盘时发现原为 {}，与实际轮次不符——见 retrospective.md 问题 1）。
-  # 协议要求 attempts 为"每次尝试的清单"，agate-state-get.py retries_over 按 len() 计。
   P2:
-    - architect
-    - architect-r2
-    - architect-r3
-    - architect-r4
+  - architect
+  - architect-r2
+  - architect-r3
+  - architect-r4
   P4:
-    - review-eng
-    - review-eng-r2
-    - review-eng-r3
-    - review-eng-r4
-    - review-eng-r5
+  - review-eng
+  - review-eng-r2
+  - review-eng-r3
+  - review-eng-r4
+  - review-eng-r5
 meta:
   priority: high
   title: Peekview 统一访问认证与 MCP 授权体系建设
@@ -23,11 +21,9 @@ updated: '2026-11-29T03:15:00Z'
 judge:
   enabled: true
   rounds: 2
-  ledger_duplicate_notes: >-
-    真实复核 2 轮（首轮 needs-revision → 终轮 pass）。"记账虚增"是问题发生时的状态
-    （ad7f8b/25986af 同属首轮）；为解开阻塞回退重建提交后，账本被重置，
-    现 HEAD 只剩同一 hash a4f658（HEAD 6 条 / 工作区 7 条），check-events 报轮次×1 ⇒ 兜底翻转为"少计"。
-    详见 PAUSED-resolution.md 的订正说明与 retrospective.md 问题 2。
+  ledger_duplicate_notes: 真实复核 2 轮（首轮 needs-revision → 终轮 pass）。"记账虚增"是问题发生时的状态 （ad7f8b/25986af
+    同属首轮）；为解开阻塞回退重建提交后，账本被重置， 现 HEAD 只剩同一 hash a4f658（HEAD 6 条 / 工作区 7 条），check-events
+    报轮次×1 ⇒ 兜底翻转为"少计"。 详见 PAUSED-resolution.md 的订正说明与 retrospective.md 问题 2。
 history:
 - phase: P0
   action: created
