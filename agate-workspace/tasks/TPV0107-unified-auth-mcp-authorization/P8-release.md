@@ -694,7 +694,29 @@ releaser 报的三项待办已全部处置：
 
 > 未登记项：`SettingsView` 移动端「用户管理」标题重复——实测 `v0.28.0` 逐字同构，属既有 UI 瑕疵，已记于 `known-failures.md` #7。
 
-### ④ CI 状态 —— 如实说明（READY 的「CI 全绿」不成立）
+### ④ CI 状态 —— **已全绿**（2026-12-01 更新，推翻本节初版结论）
+
+**初版结论（已过时）**：本任务全程本地验证、未 push，CI 不可判定；并称 `origin/main` 的既有 28 例红「与 TPV0107 无关、根因是 CI 不构建前端」。
+
+**push 后实测（run `46572413318`，commit `65d02a41`）**：
+
+| Job | 结果 |
+|---|---|
+| Backend Tests (pytest) | ✅ **1287 passed / 3 skipped** |
+| MCP Server Tests (vitest) | ✅ 332 passed / 6 skipped |
+| Frontend Build & Type Check | ✅ |
+| Doc & Version Consistency | ✅ |
+
+**首轮 CI 确实红了 32 例**（run `46570920402`），且**不止** 28 例、也不止一个文件：
+`test_content_negotiation`(28) + `test_diagram_config`(7) + `test_cli_teams`(5) + `test_entry_lifecycle`(2) + `test_utc_serialization`(1) + `test_admin_backup`(1)。
+
+**根因（已闭环验证）**：`backend/peekview/static/` 被 `.gitignore:25` 忽略、`frontend-v3/dist/` 也不入库 ⇒ 干净检出里两者都不存在 ⇒ SPA catch-all 找不到 `index.html` ⇒ 404。CI 的 Backend job 从不构建前端，而本地因为有构建产物所以一直全绿。
+- 验证：移走 `static/` 与 `dist/` ⇒ `test_content_negotiation` 立即 **33 failed**；恢复后 ⇒ **33 passed**。
+- 修法：Backend job 在跑 pytest 前 `npm ci && npm run build`，并断言 `dist/index.html` 存在（commit `65d02a41`）。
+
+> **这条是本任务最有价值的 CI 发现**：一个长期存在、本地永远看不见的红灯，被「push 一次」暴露出来。
+
+### ④-初版（保留为当时记录）CI 状态 —— 当时不可判定
 
 - 本任务**全程本地验证**，从未触发 GitHub Actions。
 - `git rev-list --count origin/main..HEAD` 显示本任务 8 个提交**全部未 push**。
