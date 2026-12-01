@@ -717,3 +717,19 @@ evidence:
   - path: .git/hooks/pre-commit
     note: "pre-commit 侧只把该失败降级为 WARNING ⇒ 判据长期失效但仍显示「有检查」"
 recommendation: 正则同时接受全角/半角边界，或统一仓内体例；此为 agate 工具侧问题，可上报
+
+## DEBT0029
+
+id: DEBT0029
+category: technical
+title: `test_config_set_remote_api_key` 未隔离 HOME，每次跑全量测试都会重写生产 `~/.peekview/config.yaml`
+status: open
+priority: medium
+task_id: TPV0107
+source: retrospective
+evidence:
+  - path: backend/tests/test_cli_remote.py
+    note: "`test_config_set_remote_api_key`（`:547-563`）的 `subprocess.run` 未传 `env`，而同文件同类测试 `:518-525` 明确设了 `HOME=tmp_path`；该测试执行 `python -m peekview config set remote.api_key sk-test-key`，写的是真实 HOME 下的配置"
+  - path: /home/kity/.peekview/config.yaml
+    note: "TPV0107 P8 复核实测：mtime 当日被门禁运行刷新（size 154 / inode 未变，内容未劣化，`sk-test-key` 早已存在于 backup-20261111 与 backup-20261126）⇒ 违反 AGENTS.md 铁律 3「严禁跑会触碰真实 ~/.peekview/ 的测试」"
+recommendation: 给该测试补 `env={**os.environ, "HOME": str(tmp_path)}`（与同文件 `:518-525` 一致）；并排查 `test_cli_*.py` 内其余 `subprocess.run` 调用是否有同类遗漏
