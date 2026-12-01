@@ -25,10 +25,16 @@ GATE EVENTS: judge 复核轮次 3 > 2（verdict_hash 去重后计）——judge 
 
 `gate-events.jsonl` 中的 `judge_verdict` 事件共 3 条：
 
-| ts | verdict_hash（前 12） | criteria | verdict |
+> **[订正 2026-11-30 复盘评审核实]** 下表是**问题发生时**的账本快照。此后为解开该阻塞，
+> 我把两个 P6 提交回退重建（`581ca76d` / `3d10d38b` 已成悬空对象），账本随之重置。
+> **当前 HEAD 的账本里 `ad7f8b` / `25986af` 两条已不存在**，只剩同一 hash 的 `a4f658`（HEAD 6 条；工作区 7 条，第 7 条由 pre-commit 追加、未入库）。
+> 后果：`check-events.py` 现在报「judge 轮次×1」，而真实复核是 2 轮 ⇒ **兜底从「虚增」翻转为「少计」**。
+> 本文件保留为当时的裁决记录，其下方 hash 引用不得当作当前账本状态使用。
+
+| ts（问题发生时） | verdict_hash（前 12） | criteria | verdict |
 |---|---|---|---|
-| 2026-11-30T09:51:46 | `ad7f8b666655` | 43 / 45 | needs-revision |
-| 2026-11-30T09:53:11 | `25986af1a71a` | 43 / 45 | needs-revision |
+| 2026-11-30T09:51:46 | `ad7f8b666655`（**已随账本重置消失**） | 43 / 45 | needs-revision |
+| 2026-11-30T09:53:11 | `25986af1a71a`（**已随账本重置消失**） | 43 / 45 | needs-revision |
 | 2026-11-30T10:45:40 | `a4f65813db1f` | 45 / 45 | passed |
 
 ## 3. 根因判定：**记账重复，非真实三轮复核**
