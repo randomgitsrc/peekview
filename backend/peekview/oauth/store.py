@@ -258,6 +258,7 @@ class AuthorizationCodeRecord(AuthorizationCodeMixin):
         grant_id: int | None,
         expires_at: datetime,
         code_used_at: datetime | None = None,
+        resource: str | None = None,
     ) -> None:
         self.pending_id = pending_id
         self.client_id = client_id
@@ -269,6 +270,7 @@ class AuthorizationCodeRecord(AuthorizationCodeMixin):
         self.grant_id = grant_id
         self.expires_at = expires_at
         self.code_used_at = code_used_at
+        self.resource = resource
 
     def get_redirect_uri(self) -> str:
         return self.redirect_uri
@@ -292,6 +294,7 @@ class RefreshTokenRecord(TokenMixin):
         revoked_at: datetime | None,
         expires_in: int,
         store: OAuthStore,
+        resource: str | None = None,
     ) -> None:
         self.token_id = token_id
         self.grant_id = grant_id
@@ -302,6 +305,7 @@ class RefreshTokenRecord(TokenMixin):
         self.revoked_at = revoked_at
         self.expires_in = expires_in
         self._store = store
+        self.resource = resource
 
     def check_client(self, client: ClientMixin) -> bool:
         return self.client_id == client.get_client_id()
@@ -343,6 +347,11 @@ class OAuthStore:
     def access_token_ttl(self) -> int:
         oauth_cfg = getattr(self.config, "oauth", None) if self.config is not None else None
         return int(getattr(oauth_cfg, "access_token_ttl_seconds", DEFAULT_ACCESS_TOKEN_TTL_SECONDS))
+
+    @property
+    def refresh_token_rotation(self) -> str:
+        oauth_cfg = getattr(self.config, "oauth", None) if self.config is not None else None
+        return str(getattr(oauth_cfg, "refresh_token_rotation", "rotate") or "rotate")
 
     @property
     def refresh_token_ttl(self) -> int:
@@ -471,6 +480,7 @@ class OAuthStore:
         state: str | None,
         code_challenge: str | None,
         code_challenge_method: str | None,
+        resource: str | None = None,
         ttl_seconds: int = CONSENT_PENDING_TTL_SECONDS,
     ) -> tuple[OAuthConsentPending, str]:
         """Create a pending consent row and return (row, raw_csrf_token)."""
@@ -481,6 +491,7 @@ class OAuthStore:
             client_id=client_id,
             redirect_uri=redirect_uri,
             scope=normalize_scopes_str(scope),
+            resource=resource,
             state=state,
             code_challenge=code_challenge,
             code_challenge_method=code_challenge_method,
@@ -695,6 +706,7 @@ class OAuthStore:
                 client_id=client_id,
                 redirect_uri=redirect_uri,
                 scope=scope,
+                resource=payload_data.get("resource"),
                 state=payload_data.get("state"),
                 code_challenge=code_challenge,
                 code_challenge_method=code_challenge_method,
@@ -743,6 +755,7 @@ class OAuthStore:
                 grant_id=row.grant_id,
                 expires_at=row.expires_at,
                 code_used_at=row.code_used_at,
+                resource=row.resource,
             )
 
     def consume_authorization_code(self, auth_code: AuthorizationCodeRecord) -> bool:
@@ -820,6 +833,8 @@ class OAuthStore:
         scope_str = normalize_scopes_str(token_dict.get("scope"))
         grant_id = getattr(request, "grant_id", None)
         parent_token_id = getattr(request, "parent_token_id", None)
+        resource = getattr(request, "resource", None)
+        persist_refresh = bool(getattr(request, "persist_refresh_token", True))
         now = _now_naive_utc()
 
         if grant_id is None:
@@ -835,6 +850,7 @@ class OAuthStore:
             token_hash=sha256_hex(access_raw),
             token_type="access",
             scope=scope_str,
+            resource=resource,
             parent_token_id=parent_token_id,
             expires_at=now + timedelta(seconds=access_ttl),
         )
@@ -842,7 +858,7 @@ class OAuthStore:
         with Session(self.engine) as session:
             session.add(access_row)
             refresh_raw = token_dict.get("refresh_token")
-            if refresh_raw:
+            if refresh_raw and persist_refresh:
                 refresh_row = OAuthToken(
                     grant_id=grant_id,
                     user_id=user_id,
@@ -850,6 +866,7 @@ class OAuthStore:
                     token_hash=sha256_hex(refresh_raw),
                     token_type="refresh",
                     scope=scope_str,
+                    resource=resource,
                     parent_token_id=parent_token_id,
                     expires_at=now + timedelta(seconds=self.refresh_token_ttl),
                 )
@@ -915,6 +932,7 @@ class OAuthStore:
                 revoked_at=token_row.revoked_at,
                 expires_in=self.access_token_ttl,
                 store=self,
+                resource=token_row.resource,
             )
 
     def revoke_refresh_token(self, token_record: RefreshTokenRecord) -> bool:
@@ -934,6 +952,22 @@ class OAuthStore:
                 self.revoke_grant_chain(token_record.grant_id)
                 return False
             return True
+
+    def extend_refresh_token(self, token_record: RefreshTokenRecord) -> bool:
+        """Extend an active refresh token's lifetime in place (Gemini persistent mode)."""
+        now = _now_naive_utc()
+        new_expiry = now + timedelta(seconds=self.refresh_token_ttl)
+        with Session(self.engine) as session:
+            result = session.exec(
+                update(OAuthToken)
+                .where(
+                    OAuthToken.id == token_record.token_id,
+                    OAuthToken.revoked_at.is_(None),
+                )
+                .values(expires_at=new_expiry)
+            )
+            session.commit()
+            return bool(result.rowcount and result.rowcount == 1)
 
     def query_token_for_revocation(
         self, token_string: str, token_type_hint: str | None = None

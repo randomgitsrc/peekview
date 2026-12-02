@@ -226,3 +226,50 @@ sudo systemctl restart peekview
 - **资源规则不可被 scope 短路（I3）**：即使持有 `read` scope 且是管理员，仍须通过资源自身的可见性规则（如 team 成员约束）。
 - **MCP 不透传客户端令牌**：MCP Server 不会把收到的令牌原样转发给 Peekview API，而是换取下游凭证，避免 passthrough 反模式。
 - **`pv_` API Key 仍是全权凭证**：管理员用自己创建的 `pv_` Key 可调用管理端点。这是既有语义，本次未改变（D4 明确"本次不强制引入 API Key Scope"）；如需限权，可为 Key 设置 `scopes`。
+
+---
+
+## 6. 接入 ChatGPT 与 Gemini 远程 MCP 指南
+
+从本版本起，PeekView 后端与 `@peekview/mcp-server` 完整支持 **OpenAI ChatGPT（Plugins / Custom MCP）** 与 **Google Gemini（Connected Apps / Custom MCP）** 的远程多用户 OAuth 2.1 接入。
+
+### 6.1 PeekView 后端推荐环境变量
+
+```bash
+export PEEKVIEW_OAUTH__ENABLED=true
+export PEEKVIEW_OAUTH__ISSUER_URL=https://peek.example.com
+export PEEKVIEW_OAUTH__ALLOW_PUBLIC_CLIENTS=true
+# Gemini 自动发现必需（RFC 7591 DCR），ChatGPT 同样支持
+export PEEKVIEW_OAUTH__CLIENT_REGISTRATION=dynamic
+# ChatGPT 首选客户端识别方式（CIMD），可选配 PEEKVIEW_OAUTH__CIMD_ALLOWED_HOSTS='["chatgpt.com"]'
+export PEEKVIEW_OAUTH__CIMD_ENABLED=true
+# 如需适配 Gemini Persistent Linking（刷新时返回同一 refresh_token 并延长有效期），设为 persistent；默认 rotate
+export PEEKVIEW_OAUTH__REFRESH_TOKEN_ROTATION=persistent
+```
+
+### 6.2 MCP Server 远程多用户模式环境变量
+
+```bash
+export MCP_MODE=remote
+export MCP_OAUTH_ENABLED=true
+export MCP_PUBLIC_URL=https://mcp.example.com
+export MCP_OAUTH_ISSUER_URL=https://peek.example.com
+export PEEKVIEW_URL=http://127.0.0.1:8080
+# 第一方调用方凭证（全权 pv_ key，用于调 /api/v1/auth/oauth/exchange 换取每用户下游令牌）
+export PEEKVIEW_API_KEY=pv_your_full_privilege_key
+# 精确 Origin 白名单（用于浏览器/平台跨域与 DNS rebinding 防护）
+export MCP_CORS_ORIGINS=https://chatgpt.com,https://gemini.google.com
+# 注意：多用户远程模式无需设置 MCP_OAUTH_REFRESH_TOKEN
+```
+
+### 6.3 协议能力核对清单
+
+- **发现端点**：
+  - AS：`/.well-known/oauth-authorization-server` 与 `/.well-known/openid-configuration`（公布 `authorization_response_iss_parameter_supported: true`、按配置公布 `registration_endpoint` 与 `client_id_metadata_document_supported: true`）
+  - MCP PRM：`/.well-known/oauth-protected-resource` 与 `/.well-known/oauth-protected-resource/mcp`（RFC 9728 路径插入）
+- **授权与令牌**：
+  - 强制 PKCE S256、RFC 9207 授权回调附带精确 `iss`、RFC 8707 `resource` 绑定至访问令牌 `aud`、兼容 `offline_access` 协议 scope
+  - 多用户入站令牌通过第一方受保护端点 `POST /api/v1/auth/oauth/exchange` 换取同用户、同 scope 子集的短生命周期 `aud=peekview-api` 下游令牌（无 passthrough）
+- **ChatGPT 工具与多账号识别**：
+  - `tools/list` 为全部工具声明 `annotations` 与 `_meta.securitySchemes`
+  - 提供只读 `get_profile` 工具（`_meta["openai/profile"]: true`，返回稳定不可变 `id: "pv_user_<id>"`）

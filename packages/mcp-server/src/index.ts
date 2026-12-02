@@ -71,12 +71,14 @@ const serveCommand = new Command('serve')
       const host = options.host || config.host;
 
       // Create client and server
+      const resourceBase = (config.publicUrl || config.peekviewUrl || '').replace(/\/$/, '');
       const client = new PeekViewClient({
         peekviewUrl: config.peekviewUrl,
         oauthEnabled: config.oauthEnabled,
         oauthClientId: config.oauthClientId,
         oauthClientSecret: config.oauthClientSecret,
         oauthRefreshToken: config.oauthRefreshToken,
+        oauthResourceUrl: resourceBase ? `${resourceBase}/mcp` : undefined,
         apiKey: config.apiKey,
       });
       const tools = createTools(client, config);

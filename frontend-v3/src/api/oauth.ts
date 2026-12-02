@@ -23,6 +23,7 @@ export interface ConsentContextParams {
   code_challenge?: string
   code_challenge_method?: string
   response_type?: string
+  resource?: string
 }
 
 export interface ConsentContextResponse {
@@ -35,6 +36,7 @@ export interface ConsentContextResponse {
   request_id?: number | string
   expires_at?: string
   already_granted?: boolean
+  resource?: string | null
 }
 
 export interface ConsentSubmission {
