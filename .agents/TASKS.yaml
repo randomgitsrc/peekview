@@ -4,7 +4,7 @@ tasks:
   - id: "T001"
     milestone: "M1"
     title: "后端 OAuth 发现元数据增强：支持 RFC 9207 iss 声明与 /.well-known/openid-configuration 别名"
-    status: "TODO"
+    status: "DONE"
     depends_on: []
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/oauth/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_tpv0107_wellknown.py tests/test_tpv0107_oauth_lifecycle.py -q)"
@@ -12,7 +12,7 @@ tasks:
   - id: "T002"
     milestone: "M1"
     title: "后端 RFC 9207 授权回调附带 iss 参数（approve 与 deny 均精确匹配 issuer）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T001"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/oauth/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_tpv0107_csrf.py tests/test_tpv0107_oauth_as.py -q)"
