@@ -237,6 +237,7 @@ async def get_consent_context(
     state: str | None = Query(None),
     code_challenge: str | None = Query(None),
     code_challenge_method: str | None = Query(None),
+    resource: str | None = Query(None),
     user: User = Depends(require_non_oauth_auth),
 ) -> dict[str, Any]:
     store = get_oauth_store(request)
@@ -249,6 +250,9 @@ async def get_consent_context(
     if not code_challenge or code_challenge_method != "S256":
         raise _validation_error("invalid_request", "PKCE S256 code_challenge is required")
 
+    normalized_resource = resource.strip() if isinstance(resource, str) and resource.strip() else None
+    if normalized_resource is not None and not is_valid_redirect_uri(normalized_resource):
+        raise _validation_error("invalid_target", "resource must be a valid https:// or loopback http:// URI without fragments")
     normalized_scope = _validate_requested_scopes(request, client, scope)
     user_id = int(user.id or 0)
 
@@ -260,6 +264,7 @@ async def get_consent_context(
         state=state,
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
+        resource=normalized_resource,
     )
 
     existing_grant = store.get_active_grant(user_id, client_id)
@@ -271,6 +276,7 @@ async def get_consent_context(
         "scope": normalized_scope,
         "state": state,
         "redirect_uri": redirect_uri,
+        "resource": normalized_resource,
         "csrf_token": raw_csrf,
         "request_id": pending.id,
         "expires_at": utc_iso_z(pending.expires_at),
@@ -327,6 +333,7 @@ async def submit_consent(
                     "code_challenge": pending.code_challenge,
                     "code_challenge_method": pending.code_challenge_method,
                     "state": pending.state,
+                    "resource": pending.resource,
                 },
                 redirect_uri=pending.redirect_uri,
             ),

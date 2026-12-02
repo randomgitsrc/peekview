@@ -425,6 +425,10 @@ class PeekOAuth(BaseSettings):
         default_factory=list,
         description="Optional hostname allowlist for CIMD metadata URLs (empty = any public HTTPS host)",
     )
+    refresh_token_rotation: Literal["rotate", "persistent"] = Field(
+        default="rotate",
+        description="Refresh token policy: 'rotate' (OAuth 2.1 default) or 'persistent' (Gemini Persistent Linking)",
+    )
 
     @field_validator("access_token_ttl_seconds", "refresh_token_ttl_seconds")
     @classmethod

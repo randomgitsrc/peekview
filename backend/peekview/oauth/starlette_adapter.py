@@ -23,11 +23,12 @@ from fastapi import Request
 from fastapi.responses import Response
 from sqlalchemy import Engine
 
-from peekview.oauth.store import OAuthStore, derive_issuer
+from peekview.oauth.store import DEFAULT_ACCESS_AUDIENCE, OAuthStore, derive_issuer
 
 logger = logging.getLogger(__name__)
 
 _current_issuer_var: ContextVar[str] = ContextVar("peekview_oauth_issuer", default="")
+_current_audience_var: ContextVar[str | None] = ContextVar("peekview_oauth_audience", default=None)
 
 
 def _parse_cached_form(request: Request) -> dict[str, list[str]]:
@@ -215,6 +216,7 @@ class StarletteAuthorizationServer(AuthorizationServer):
         if self.store is None:
             raise RuntimeError("OAuthStore is required to generate tokens")
         issuer = _current_issuer_var.get() or derive_issuer(self._config)
+        audience = _current_audience_var.get() or DEFAULT_ACCESS_AUDIENCE
         ttl = expires_in if expires_in is not None else self.store.access_token_ttl
         access_token = self.store.generate_access_token(
             client=client,
@@ -222,6 +224,7 @@ class StarletteAuthorizationServer(AuthorizationServer):
             scope=scope,
             expires_in=ttl,
             issuer=issuer,
+            audience=audience,
         )
         token: dict[str, Any] = {
             "token_type": "Bearer",
