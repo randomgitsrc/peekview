@@ -60,7 +60,7 @@ tasks:
   - id: "T008"
     milestone: "M4"
     title: "后端 introspect 支持 expected_audience + 第一方受保护令牌交换端点（入站 MCP aud 令牌换取同用户同 scope 子集 aud=peekview-api 下游令牌）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T005"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_oauth_as.py tests/test_tpv0107_credential.py tests/test_tpv0107_l2_bypass.py -q)"
@@ -68,7 +68,7 @@ tasks:
   - id: "T009"
     milestone: "M4"
     title: "MCP Server 多用户入站 OAuth 令牌校验（按自身 resource 校验 aud）与动态下游令牌交换缓存（兼容既有单用户模式）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T008"]
     fail_count: 0
     verify_cmd: "(cd packages/mcp-server && npm run build && npm test)"

@@ -677,3 +677,174 @@ async def test_t007_persistent_refresh_token_reuses_same_rt_across_refreshes(tmp
         assert ref2.status_code == 200
         assert ref2.json()["refresh_token"] == rt
         assert ref2.json()["access_token"] != ref1.json()["access_token"]
+
+
+# =====================================================================
+# T008: introspect expected_audience + first-party /oauth/exchange
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_t008_introspect_expected_audience_and_multiuser_token_exchange(tmp_path: Path):
+    issuer = "https://peek.example.com"
+    mcp_resource = "https://mcp.example.com/mcp"
+    redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+    app = _create_app(tmp_path, issuer_url=issuer)
+
+    async def _mint_mcp_token(ac: AsyncClient, user_jwt: str, state: str) -> tuple[str, int]:
+        verifier = f"exch-{state}-" + "f" * 40
+        challenge = _make_pkce_challenge(verifier)
+        headers = {"Authorization": f"Bearer {user_jwt}", "Origin": issuer}
+        ctx = await ac.get(
+            "/api/v1/oauth/consent-context",
+            headers=headers,
+            params={
+                "client_id": "mcp-multiuser",
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "read write",
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": mcp_resource,
+            },
+        )
+        assert ctx.status_code == 200
+        consent = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            headers={**headers, "X-CSRF-Token": ctx.json()["csrf_token"]},
+            json={"decision": "approve", "client_id": "mcp-multiuser", "state": state},
+        )
+        assert consent.status_code == 200
+        grant_id = int(consent.json()["grant_id"])
+        code = parse_qs(urlparse(consent.json()["redirect_to"]).query)["code"][0]
+        tok = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": "mcp-multiuser",
+                "code_verifier": verifier,
+                "resource": mcp_resource,
+            },
+        )
+        assert tok.status_code == 200
+        return tok.json()["access_token"], grant_id
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=issuer) as ac:
+        alice_jwt = (
+            await ac.post(
+                "/api/v1/auth/register",
+                json={"username": "alice", "password": "password123"},
+            )
+        ).json()["access_token"]
+        bob_jwt = (
+            await ac.post(
+                "/api/v1/auth/register",
+                json={"username": "bob", "password": "password123"},
+            )
+        ).json()["access_token"]
+
+        alice_headers = {"Authorization": f"Bearer {alice_jwt}", "Origin": issuer}
+        assert (
+            await ac.post(
+                "/api/v1/admin/oauth/clients",
+                headers=alice_headers,
+                json={
+                    "client_id": "mcp-multiuser",
+                    "client_name": "Remote Multiuser MCP",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "none",
+                },
+            )
+        ).status_code == 201
+
+        # Create a full-privilege pv_ API key for MCP server caller
+        key_resp = await ac.post(
+            "/api/v1/apikeys",
+            headers=alice_headers,
+            json={"name": "mcp-caller"},
+        )
+        assert key_resp.status_code == 201
+        mcp_api_key = key_resp.json()["key"]
+        mcp_headers = {"Authorization": f"Bearer {mcp_api_key}"}
+
+        alice_mcp_tok, alice_grant_id = await _mint_mcp_token(ac, alice_jwt, "alice-1")
+        bob_mcp_tok, _ = await _mint_mcp_token(ac, bob_jwt, "bob-1")
+
+        # 1. Introspect without expected_audience fails (default aud=peekview-api)
+        r_default = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            headers=mcp_headers,
+            json={"token": alice_mcp_tok},
+        )
+        assert r_default.status_code == 200
+        assert r_default.json()["active"] is False
+
+        # 2. Introspect with expected_audience=mcp_resource succeeds
+        r_aud = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            headers=mcp_headers,
+            json={"token": alice_mcp_tok, "expected_audience": mcp_resource},
+        )
+        assert r_aud.status_code == 200
+        assert r_aud.json()["active"] is True
+        assert r_aud.json()["username"] == "alice"
+
+        # 3. OAuth token cannot act as caller on /oauth/exchange (first-party only)
+        r_forbidden = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers={"Authorization": f"Bearer {alice_mcp_tok}"},
+            json={"subject_token": alice_mcp_tok, "expected_audience": mcp_resource},
+        )
+        assert r_forbidden.status_code in (401, 403)
+
+        # 4. Exchange works independently for both Alice and Bob with scope narrowing
+        ex_alice = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers=mcp_headers,
+            json={
+                "subject_token": alice_mcp_tok,
+                "expected_audience": mcp_resource,
+                "scope": "read",
+            },
+        )
+        assert ex_alice.status_code == 200
+        alice_downstream = ex_alice.json()["access_token"]
+        assert alice_downstream != alice_mcp_tok
+        assert ex_alice.json()["username"] == "alice"
+        assert ex_alice.json()["scopes"] == ["read"]
+
+        ex_bob = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers=mcp_headers,
+            json={"subject_token": bob_mcp_tok, "expected_audience": mcp_resource},
+        )
+        assert ex_bob.status_code == 200
+        bob_downstream = ex_bob.json()["access_token"]
+        assert bob_downstream != bob_mcp_tok
+        assert ex_bob.json()["username"] == "bob"
+
+        # Downstream token works against peekview-api with narrowed scope (read allowed, write 403)
+        assert (
+            await ac.get("/api/v1/entries", headers={"Authorization": f"Bearer {alice_downstream}"})
+        ).status_code == 200
+        assert (
+            await ac.post(
+                "/api/v1/entries",
+                headers={"Authorization": f"Bearer {alice_downstream}"},
+                json={"summary": "denied", "files": [{"filename": "a.txt", "content": "x"}]},
+            )
+        ).status_code == 403
+
+        # Revoking Alice's grant immediately invalidates her exchanged downstream token
+        assert (
+            await ac.delete(
+                f"/api/v1/auth/oauth/grants/{alice_grant_id}",
+                headers=alice_headers,
+            )
+        ).status_code == 200
+        assert (
+            await ac.get("/api/v1/entries", headers={"Authorization": f"Bearer {alice_downstream}"})
+        ).status_code == 401

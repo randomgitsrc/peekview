@@ -1,8 +1,8 @@
 {
   "status": "locked",
   "owner": "Account_Main",
-  "slice_id": "T008-T009",
-  "acquired_at": "2026-12-02T21:35:00Z",
-  "expire_at": "2026-12-02T22:00:00Z",
-  "fencing_token": "t008-t009-20261202-2135"
+  "slice_id": "T010-T012",
+  "acquired_at": "2026-12-02T21:40:00Z",
+  "expire_at": "2026-12-02T22:05:00Z",
+  "fencing_token": "t010-t012-20261202-2140"
 }

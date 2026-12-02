@@ -1,6 +1,7 @@
 /**
  * PeekView API HTTP Client - OAuth downstream token exchange & API key auth
  */
+import { createHash } from 'crypto';
 import { CREDENTIAL_PREFIXES } from './credential.js';
 import { defaultOAuthStatePath, PeekViewOAuthClientProvider } from './oauth-provider.js';
 import { PeekViewApiError } from './types.js';
@@ -19,6 +20,8 @@ export interface ClientConfig {
   oauthClientSecret?: string;
   oauthRefreshToken?: string;
   oauthTokenEndpoint?: string;
+  /** Canonical MCP resource URL (e.g. https://mcp.example.com/mcp) used as expected_audience. */
+  oauthResourceUrl?: string;
   /**
    * Where the rotated refresh/access token state is persisted so a restart does
    * not replay an already-rotated refresh token (which the AS treats as replay
@@ -53,6 +56,7 @@ const MAX_ERROR_BYTES = 1024 * 1024;
 
 /** Renew this long before the downstream access token actually expires. */
 const DOWNSTREAM_EXPIRY_SKEW_MS = 60_000;
+const MAX_EXCHANGED_CACHE_SIZE = 500;
 
 export class PeekViewClient {
   private baseUrl: string;
@@ -62,8 +66,10 @@ export class PeekViewClient {
   private oauthRefreshToken?: string;
   private apiKey?: string;
   private oauthTokenEndpoint?: string;
+  private oauthResourceUrl?: string;
   private currentGrant: DownstreamGrant | null = null;
   private exchangeInFlight: Promise<DownstreamGrant | null> | null = null;
+  private exchangedGrants = new Map<string, DownstreamGrant>();
   private issuedDownstreamTokens = new Set<string>();
   private oauthProvider?: PeekViewOAuthClientProvider;
 
@@ -75,6 +81,7 @@ export class PeekViewClient {
     this.oauthRefreshToken = config.oauthRefreshToken;
     this.apiKey = config.apiKey;
     this.oauthTokenEndpoint = config.oauthTokenEndpoint;
+    this.oauthResourceUrl = config.oauthResourceUrl;
 
     if (this.oauthEnabled || this.oauthClientId) {
       const stateFilePath = this.oauthEnabled
@@ -343,6 +350,82 @@ export class PeekViewClient {
     }
   }
 
+  private async exchangeInboundSubjectToken(
+    subjectToken: string,
+    callerToken: string,
+  ): Promise<DownstreamGrant | null> {
+    if (subjectToken === callerToken) {
+      return null;
+    }
+    const cacheKey = createHash('sha256').update(subjectToken).digest('hex');
+    const cached = this.exchangedGrants.get(cacheKey);
+    if (cached && cached.expiresAt - DOWNSTREAM_EXPIRY_SKEW_MS > Date.now()) {
+      return cached;
+    }
+    if (cached) {
+      this.exchangedGrants.delete(cacheKey);
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/auth/oauth/exchange`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${callerToken}`,
+          'X-PeekView-Source': 'mcp',
+        },
+        body: JSON.stringify({
+          subject_token: subjectToken,
+          ...(this.oauthResourceUrl ? { expected_audience: this.oauthResourceUrl } : {}),
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        return null;
+      }
+      const data = (await res.json()) as {
+        access_token?: unknown;
+        expires_in?: unknown;
+        user_id?: unknown;
+        username?: unknown;
+      };
+      if (
+        typeof data?.access_token !== 'string' ||
+        data.access_token.length === 0 ||
+        data.access_token === subjectToken ||
+        typeof data.user_id !== 'number' ||
+        typeof data.username !== 'string'
+      ) {
+        return null;
+      }
+      const expiresIn = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 300;
+      const grant: DownstreamGrant = {
+        accessToken: data.access_token,
+        expiresAt: Date.now() + expiresIn * 1000,
+        userId: data.user_id,
+        username: data.username,
+      };
+      this.issuedDownstreamTokens.add(grant.accessToken);
+      if (this.exchangedGrants.size >= MAX_EXCHANGED_CACHE_SIZE) {
+        const oldestKey = this.exchangedGrants.keys().next().value;
+        if (oldestKey) {
+          this.exchangedGrants.delete(oldestKey);
+        }
+      }
+      this.exchangedGrants.set(cacheKey, grant);
+      return grant;
+    } catch (e) {
+      clearTimeout(timeout);
+      if (e instanceof Error && e.name === 'AbortError') {
+        throw new Error('PeekView connection timeout during token exchange');
+      }
+      return null;
+    }
+  }
+
   /**
    * Authenticate an inbound `at_` token.
    *
@@ -363,6 +446,19 @@ export class PeekViewClient {
         'OAuth mode requires PEEKVIEW_API_KEY (a pv_ key) to introspect client tokens; ' +
           'the introspection endpoint rejects OAuth tokens as callers',
       );
+    }
+
+    const hasStaticRefresh = Boolean(await this.currentRefreshToken());
+    if (!hasStaticRefresh) {
+      const exchanged = await this.exchangeInboundSubjectToken(incomingOAuthToken, this.apiKey);
+      if (!exchanged) {
+        return null;
+      }
+      return {
+        id: exchanged.userId,
+        username: exchanged.username,
+        downstreamToken: exchanged.accessToken,
+      };
     }
 
     const grant = await this.getDownstreamGrant();
