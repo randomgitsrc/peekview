@@ -30,6 +30,7 @@ def _create_app(
     allow_public_clients: bool = True,
     cimd_enabled: bool = False,
     cimd_allowed_hosts: list[str] | None = None,
+    refresh_token_rotation: str = "rotate",
     issuer_url: str = "https://peek.example.com",
 ):
     data_dir = tmp_path / "data"
@@ -50,6 +51,7 @@ def _create_app(
             allow_public_clients=allow_public_clients,
             cimd_enabled=cimd_enabled,
             cimd_allowed_hosts=cimd_allowed_hosts or [],
+            refresh_token_rotation=refresh_token_rotation,
         ),
     )
     return create_app(data_dir=data_dir, db_path=db_path, config=config)
@@ -420,3 +422,258 @@ async def test_t004_cimd_end_to_end_sync_and_admin_revocation(tmp_path: Path):
     finally:
         await app.state.cimd_http_client.aclose()
         clear_cimd_cache()
+
+
+# =====================================================================
+# T005: RFC 8707 resource parameter -> aud binding & isolation
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_t005_rfc8707_resource_binds_aud_and_blocks_direct_api_access(tmp_path: Path):
+    from jose import jwt
+
+    from peekview.oauth.store import get_oauth_signing_secret, resolve_access_token
+
+    issuer = "https://peek.example.com"
+    mcp_resource = "https://mcp.example.com/mcp"
+    redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+    app = _create_app(tmp_path, issuer_url=issuer)
+    verifier = "res-verifier-" + "d" * 40
+    challenge = _make_pkce_challenge(verifier)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=issuer) as ac:
+        user_reg = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "alice", "password": "password123"},
+        )
+        assert user_reg.status_code in (200, 201)
+        user_jwt = user_reg.json()["access_token"]
+        headers = {"Authorization": f"Bearer {user_jwt}", "Origin": issuer}
+
+        c_resp = await ac.post(
+            "/api/v1/admin/oauth/clients",
+            headers=headers,
+            json={
+                "client_id": "mcp-res-client",
+                "client_name": "MCP Resource Client",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert c_resp.status_code == 201
+
+        ctx = await ac.get(
+            "/api/v1/oauth/consent-context",
+            headers=headers,
+            params={
+                "client_id": "mcp-res-client",
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "read",
+                "state": "res-s1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": mcp_resource,
+            },
+        )
+        assert ctx.status_code == 200
+        assert ctx.json()["resource"] == mcp_resource
+
+        consent = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            headers={**headers, "X-CSRF-Token": ctx.json()["csrf_token"]},
+            json={"decision": "approve", "client_id": "mcp-res-client", "state": "res-s1"},
+        )
+        assert consent.status_code == 200
+        code = parse_qs(urlparse(consent.json()["redirect_to"]).query)["code"][0]
+
+        # Mismatched resource at token endpoint must be rejected
+        bad_tok = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": "mcp-res-client",
+                "code_verifier": verifier,
+                "resource": "https://other.example.com/mcp",
+            },
+        )
+        assert bad_tok.status_code == 400
+
+        # Re-issue code and exchange with matching resource
+        ctx2 = await ac.get(
+            "/api/v1/oauth/consent-context",
+            headers=headers,
+            params={
+                "client_id": "mcp-res-client",
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "read",
+                "state": "res-s2",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": mcp_resource,
+            },
+        )
+        consent2 = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            headers={**headers, "X-CSRF-Token": ctx2.json()["csrf_token"]},
+            json={"decision": "approve", "client_id": "mcp-res-client", "state": "res-s2"},
+        )
+        code2 = parse_qs(urlparse(consent2.json()["redirect_to"]).query)["code"][0]
+
+        tok_resp = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code2,
+                "redirect_uri": redirect_uri,
+                "client_id": "mcp-res-client",
+                "code_verifier": verifier,
+                "resource": mcp_resource,
+            },
+        )
+        assert tok_resp.status_code == 200
+        tok_data = tok_resp.json()
+        access_token = tok_data["access_token"]
+
+        secret = get_oauth_signing_secret(app.state.config)
+        claims = jwt.decode(
+            access_token[3:],
+            secret,
+            algorithms=["HS256"],
+            options={"verify_aud": False, "verify_iss": False},
+        )
+        assert claims["aud"] == mcp_resource
+
+        # Token minted for MCP resource must NOT be accepted directly by peekview-api
+        cred_api = resolve_access_token(app.state.engine, access_token, config=app.state.config)
+        assert cred_api is None
+
+        # Token IS valid when verified against its bound MCP audience
+        cred_mcp = resolve_access_token(
+            app.state.engine,
+            access_token,
+            expected_aud=mcp_resource,
+            config=app.state.config,
+        )
+        assert cred_mcp is not None
+        assert cred_mcp.user is not None
+        assert cred_mcp.user.username == "alice"
+
+        # Refresh keeps the bound resource audience
+        ref_resp = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tok_data["refresh_token"],
+                "client_id": "mcp-res-client",
+            },
+        )
+        assert ref_resp.status_code == 200
+        ref_claims = jwt.decode(
+            ref_resp.json()["access_token"][3:],
+            secret,
+            algorithms=["HS256"],
+            options={"verify_aud": False, "verify_iss": False},
+        )
+        assert ref_claims["aud"] == mcp_resource
+
+
+# =====================================================================
+# T007: Persistent refresh token policy (Gemini Persistent Linking)
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_t007_persistent_refresh_token_reuses_same_rt_across_refreshes(tmp_path: Path):
+    issuer = "https://peek.example.com"
+    redirect_uri = "https://oauth-redirect.googleusercontent.com/r/gemini-app"
+    app = _create_app(
+        tmp_path,
+        issuer_url=issuer,
+        refresh_token_rotation="persistent",
+    )
+    verifier = "persist-verifier-" + "e" * 40
+    challenge = _make_pkce_challenge(verifier)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=issuer) as ac:
+        user_reg = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "alice", "password": "password123"},
+        )
+        assert user_reg.status_code in (200, 201)
+        user_jwt = user_reg.json()["access_token"]
+        headers = {"Authorization": f"Bearer {user_jwt}", "Origin": issuer}
+
+        await ac.post(
+            "/api/v1/admin/oauth/clients",
+            headers=headers,
+            json={
+                "client_id": "gemini-persist",
+                "client_name": "Gemini Persistent",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        ctx = await ac.get(
+            "/api/v1/oauth/consent-context",
+            headers=headers,
+            params={
+                "client_id": "gemini-persist",
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "read",
+                "state": "g1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        consent = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            headers={**headers, "X-CSRF-Token": ctx.json()["csrf_token"]},
+            json={"decision": "approve", "client_id": "gemini-persist", "state": "g1"},
+        )
+        code = parse_qs(urlparse(consent.json()["redirect_to"]).query)["code"][0]
+
+        tok1 = (
+            await ac.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": "gemini-persist",
+                    "code_verifier": verifier,
+                },
+            )
+        ).json()
+        rt = tok1["refresh_token"]
+
+        # First refresh returns the exact same refresh token
+        ref1 = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt,
+                "client_id": "gemini-persist",
+            },
+        )
+        assert ref1.status_code == 200
+        assert ref1.json()["refresh_token"] == rt
+        assert ref1.json()["access_token"] != tok1["access_token"]
+
+        # Second refresh with the same RT still succeeds (not treated as replay)
+        ref2 = await ac.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt,
+                "client_id": "gemini-persist",
+            },
+        )
+        assert ref2.status_code == 200
+        assert ref2.json()["refresh_token"] == rt
+        assert ref2.json()["access_token"] != ref1.json()["access_token"]

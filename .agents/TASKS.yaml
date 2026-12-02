@@ -36,7 +36,7 @@ tasks:
   - id: "T005"
     milestone: "M3"
     title: "后端 RFC 8707 resource 参数全链路支持（OAuthConsentPending 幂等迁移新增 resource 列 -> code -> token aud 绑定与默认回退）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T002"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_csrf.py tests/test_tpv0107_oauth_as.py tests/test_tpv0107_oauth_lifecycle.py tests/test_tpv0107_credential.py -q)"
@@ -44,7 +44,7 @@ tasks:
   - id: "T006"
     milestone: "M3"
     title: "前端 OAuthConsentView 透传 resource 参数并兼容 RFC 9207/8707 授权参数"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T005"]
     fail_count: 0
     verify_cmd: "(cd frontend-v3 && npx vue-tsc --noEmit && npm run build)"
@@ -52,7 +52,7 @@ tasks:
   - id: "T007"
     milestone: "M3"
     title: "后端 Refresh Token 支持 persistent 策略（config.oauth.refresh_token_rotation 适配 Gemini Persistent Linking，默认 rotate 兼容）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T002"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_oauth_as.py tests/test_tpv0107_oauth_lifecycle.py -q)"

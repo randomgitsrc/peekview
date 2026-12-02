@@ -422,6 +422,16 @@ def _ensure_oauth_tables(conn) -> None:
         CREATE INDEX IF NOT EXISTS ix_oauth_consent_pending_grant_id
         ON oauth_consent_pending(grant_id)
     """))
+    oauth_token_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(oauth_tokens)"))}
+    if "resource" not in oauth_token_cols:
+        conn.execute(text("ALTER TABLE oauth_tokens ADD COLUMN resource VARCHAR(2000) DEFAULT NULL"))
+    oauth_pending_cols = {
+        row[1] for row in conn.execute(text("PRAGMA table_info(oauth_consent_pending)"))
+    }
+    if "resource" not in oauth_pending_cols:
+        conn.execute(
+            text("ALTER TABLE oauth_consent_pending ADD COLUMN resource VARCHAR(2000) DEFAULT NULL")
+        )
     conn.commit()
     logger.info("Migration: ensured OAuth AS tables")
 
