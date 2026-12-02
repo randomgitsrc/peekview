@@ -57,15 +57,6 @@ def make_rules(version: str) -> list[dict]:
             ],
         },
         {
-            "file": "CLAUDE.md",
-            "desc": "CLAUDE.md Current Version",
-            "patterns": [
-                (r"\*\*Current Version:\*\* v\d+\.\d+\.\d+", f"**Current Version:** v{version}"),
-                # 兼容无加粗格式
-                (r"Current Version: v\d+\.\d+\.\d+", f"Current Version: v{version}"),
-            ],
-        },
-        {
             "file": "INDEX.md",
             "desc": "INDEX.md 当前版本",
             "patterns": [

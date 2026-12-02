@@ -216,6 +216,24 @@ describe('T010 & T011: PRM /mcp subpath, exact Origin validation, tool securityS
       .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     expect(rAllowed.status).toBe(401);
     expect(rAllowed.headers['www-authenticate']).toContain('resource_metadata=');
+
+    // Dual-origin: mcpPublicUrl overrides publicUrl for PRM resource & WWW-Authenticate
+    const dualConfig = makeConfig({
+      publicUrl: 'https://peek.example.com',
+      mcpPublicUrl: 'https://mcp-custom.example.com',
+      oauthIssuerUrl: 'https://peek.example.com',
+    });
+    const dualApp = createExpressApp(createTools(client, dualConfig), dualConfig, client);
+    const dualPrm = await request(dualApp).get('/.well-known/oauth-protected-resource/mcp');
+    expect(dualPrm.status).toBe(200);
+    expect(dualPrm.body.resource).toBe('https://mcp-custom.example.com/mcp');
+    const dual401 = await request(dualApp)
+      .post('/mcp')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(dual401.status).toBe(401);
+    expect(dual401.headers['www-authenticate']).toContain(
+      'resource_metadata="https://mcp-custom.example.com/.well-known/oauth-protected-resource"',
+    );
   });
 
   it('exposes annotations, _meta.securitySchemes, and get_profile with openai/profile marker', async () => {

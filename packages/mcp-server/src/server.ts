@@ -255,7 +255,7 @@ export function createExpressApp(
 
   if (oauthEnabled) {
     const buildPrmPayload = () => {
-      const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
+      const resourceBase = (config.mcpPublicUrl || config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
       const authServer = (config.oauthIssuerUrl || config.peekviewUrl).replace(/\/$/, '');
       return {
         resource: `${resourceBase}/mcp`,
@@ -286,7 +286,7 @@ export function createExpressApp(
     const auth = await authenticate(req, client, oauthEnabled);
     if (!auth.ok) {
       if (oauthEnabled && auth.status === 401) {
-        const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
+        const resourceBase = (config.mcpPublicUrl || config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
         const hasAuthHeader = Boolean(req.headers.authorization?.trim());
         const challenge = hasAuthHeader
           ? `Bearer resource_metadata="${resourceBase}/.well-known/oauth-protected-resource", error="invalid_token"`

@@ -231,11 +231,11 @@ sudo systemctl restart peekview
 
 ---
 
-## 6. 接入 ChatGPT 与 Gemini 远程 MCP 指南
+## 8. 接入 ChatGPT 与 Gemini 远程 MCP 指南
 
 从本版本起，PeekView 后端与 `@peekview/mcp-server` 完整支持 **OpenAI ChatGPT（Plugins / Custom MCP）** 与 **Google Gemini（Connected Apps / Custom MCP）** 的远程多用户 OAuth 2.1 接入。
 
-### 6.1 PeekView 后端推荐环境变量
+### 8.1 PeekView 后端推荐环境变量
 
 ```bash
 export PEEKVIEW_OAUTH__ENABLED=true
@@ -249,14 +249,17 @@ export PEEKVIEW_OAUTH__CIMD_ENABLED=true
 export PEEKVIEW_OAUTH__REFRESH_TOKEN_ROTATION=persistent
 ```
 
-### 6.2 MCP Server 远程多用户模式环境变量
+### 8.2 MCP Server 远程多用户模式环境变量
 
 ```bash
 export MCP_MODE=remote
 export MCP_OAUTH_ENABLED=true
+# MCP Server 对外访问基址（用于 PRM resource、WWW-Authenticate 与 RFC 8707 expected_audience）
 export MCP_PUBLIC_URL=https://mcp.example.com
 export MCP_OAUTH_ISSUER_URL=https://peek.example.com
 export PEEKVIEW_URL=http://127.0.0.1:8080
+# PeekView Web 对外访问基址（用于生成的条目分享链接，必填）
+export PEEKVIEW_PUBLIC_URL=https://peek.example.com
 # 第一方调用方凭证（全权 pv_ key，用于调 /api/v1/auth/oauth/exchange 换取每用户下游令牌）
 export PEEKVIEW_API_KEY=pv_your_full_privilege_key
 # 精确 Origin 白名单（用于浏览器/平台跨域与 DNS rebinding 防护）
@@ -264,7 +267,7 @@ export MCP_CORS_ORIGINS=https://chatgpt.com,https://gemini.google.com
 # 注意：多用户远程模式无需设置 MCP_OAUTH_REFRESH_TOKEN
 ```
 
-### 6.3 协议能力核对清单
+### 8.3 协议能力核对清单
 
 - **发现端点**：
   - AS：`/.well-known/oauth-authorization-server` 与 `/.well-known/openid-configuration`（公布 `authorization_response_iss_parameter_supported: true`、按配置公布 `registration_endpoint` 与 `client_id_metadata_document_supported: true`）

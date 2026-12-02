@@ -17,6 +17,8 @@ export function expandHome(p: string): string {
 export interface MergedConfig {
   peekviewUrl: string;
   publicUrl: string;
+  /** Optional public base URL of the MCP server itself (overrides publicUrl for PRM & OAuth audience). */
+  mcpPublicUrl?: string;
   apiKey?: string;
   port: number;
   host: string;
@@ -114,6 +116,7 @@ export function mergeConfig(fileConfig: ConfigFileData | null, env: NodeJS.Proce
   const oauthClientSecret = env.MCP_OAUTH_CLIENT_SECRET ?? fileConfig?.oauth?.client_secret;
   const oauthRefreshToken = env.MCP_OAUTH_REFRESH_TOKEN ?? fileConfig?.oauth?.refresh_token;
   const oauthIssuerUrl = env.MCP_OAUTH_ISSUER_URL ?? fileConfig?.oauth?.issuer_url;
+  const mcpPublicUrl = env.MCP_PUBLIC_URL ?? fileConfig?.server?.public_url;
 
   // local 模式 warning
   if (mode === 'local') {
@@ -163,6 +166,7 @@ export function mergeConfig(fileConfig: ConfigFileData | null, env: NodeJS.Proce
     ...(oauthClientSecret ? { oauthClientSecret } : {}),
     ...(oauthRefreshToken ? { oauthRefreshToken } : {}),
     ...(oauthIssuerUrl ? { oauthIssuerUrl: oauthIssuerUrl.replace(/\/$/, '') } : {}),
+    ...(mcpPublicUrl ? { mcpPublicUrl: mcpPublicUrl.replace(/\/$/, '') } : {}),
     ...(apiKey ? { apiKey } : {}),
   };
 
