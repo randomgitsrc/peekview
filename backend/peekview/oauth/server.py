@@ -46,6 +46,7 @@ from peekview.oauth.starlette_adapter import StarletteAuthorizationServer
 from peekview.oauth.store import (
     OAuthClientWrapper,
     OAuthStore,
+    derive_issuer,
     normalize_scopes_str,
     parse_scopes,
 )
@@ -231,10 +232,14 @@ async def submit_consent(
     pending = verify_consent_csrf(request, user=user, client_id=client_id, state=state)
     client = _resolve_client(store, pending.client_id)
 
+    issuer = derive_issuer(getattr(request.app.state, "config", None), request)
+
     if decision == "deny":
         params = [("error", DENIED_ERROR)]
         if pending.state:
             params.append(("state", pending.state))
+        if issuer:
+            params.append(("iss", issuer))
         return {
             "decision": "deny",
             "redirect_to": add_params_to_uri(pending.redirect_uri, params),
@@ -270,6 +275,8 @@ async def submit_consent(
     params = [("code", code)]
     if pending.state:
         params.append(("state", pending.state))
+    if issuer:
+        params.append(("iss", issuer))
     return {
         "decision": "approve",
         "grant_id": grant.id,
