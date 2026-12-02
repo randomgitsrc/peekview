@@ -7,6 +7,7 @@ import { getEntryTool } from './getEntry.js';
 import { listEntriesTool } from './listEntries.js';
 import { deleteEntryTool } from './deleteEntry.js';
 import { listTeamsTool } from './listTeams.js';
+import { getProfileTool } from './getProfile.js';
 
 /**
  * 根据部署模式返回工具集（详见 docs/plans/mcp-dual-mode-final-v0.7.md）
@@ -19,6 +20,7 @@ export function createTools(client: PeekViewClient, config: ServerConfig): ToolD
     listEntriesTool(client),
     deleteEntryTool(client),
     listTeamsTool(client),
+    getProfileTool(),
   ];
 
   if (config.mode === 'local') {
@@ -27,4 +29,4 @@ export function createTools(client: PeekViewClient, config: ServerConfig): ToolD
   return [createEntryTool(client, config.publicUrl), ...common];
 }
 
-export { createEntryTool, publishFilesTool, getEntryTool, listEntriesTool, deleteEntryTool, listTeamsTool };
+export { createEntryTool, publishFilesTool, getEntryTool, listEntriesTool, deleteEntryTool, listTeamsTool, getProfileTool };

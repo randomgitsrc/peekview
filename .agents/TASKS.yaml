@@ -76,7 +76,7 @@ tasks:
   - id: "T010"
     milestone: "M5"
     title: "MCP Server PRM 路径插入 (/.well-known/oauth-protected-resource/mcp)、修复 isValidOrigin 精确匹配与远端 Origin 支持、完善 WWW-Authenticate"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T009"]
     fail_count: 0
     verify_cmd: "(cd packages/mcp-server && npm run build && npm test)"
@@ -84,7 +84,7 @@ tasks:
   - id: "T011"
     milestone: "M5"
     title: "MCP Server 适配 ChatGPT/Gemini 工具声明（annotations、_meta.securitySchemes）与 get_profile 工具（_meta['openai/profile']: true）"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T010"]
     fail_count: 0
     verify_cmd: "(cd packages/mcp-server && npm run build && npm test)"
@@ -92,7 +92,7 @@ tasks:
   - id: "T012"
     milestone: "M5"
     title: "端到端 Gemini/ChatGPT OAuth 集成测试、接入部署指南更新与 CHANGELOG 记录"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T004", "T006", "T007", "T011"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/ backend/tests/ && (cd frontend-v3 && npx vue-tsc --noEmit && npm run build) && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_*.py -q) && (cd packages/mcp-server && npm run build && npm test)"

@@ -166,3 +166,119 @@ describe('T009: Multi-user remote MCP OAuth token exchange & caching', () => {
     expect(seenApiAuthHeaders.join(' ')).not.toContain('at_bob_inbound');
   });
 });
+
+
+describe('T010 & T011: PRM /mcp subpath, exact Origin validation, tool securitySchemes & get_profile', () => {
+  beforeAll(() => {
+    mswServer.listen({ onUnhandledRequest: 'bypass' });
+  });
+
+  afterEach(() => {
+    mswServer.resetHandlers();
+  });
+
+  afterAll(() => {
+    mswServer.close();
+  });
+
+  it('serves identical RFC 9728 PRM on root and /mcp subpath and enforces exact Origin matching', async () => {
+    const config = makeConfig({
+      corsOrigins: ['https://chatgpt.com', 'https://gemini.google.com'],
+    });
+    const client = new PeekViewClient({
+      peekviewUrl: config.peekviewUrl,
+      oauthEnabled: true,
+      oauthResourceUrl: 'https://mcp.example.com/mcp',
+      apiKey: config.apiKey,
+    });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const rRoot = await request(app).get('/.well-known/oauth-protected-resource');
+    const rSub = await request(app).get('/.well-known/oauth-protected-resource/mcp');
+    expect(rRoot.status).toBe(200);
+    expect(rSub.status).toBe(200);
+    expect(rSub.body).toEqual(rRoot.body);
+    expect(rSub.body.resource).toBe('https://mcp.example.com/mcp');
+    expect(rSub.body.authorization_servers).toEqual(['https://peek.example.com']);
+
+    // Prefix spoofing Origin must be rejected with 403
+    const rSpoof = await request(app)
+      .post('/mcp')
+      .set('Origin', 'https://chatgpt.com.evil.com')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(rSpoof.status).toBe(403);
+
+    // Exact allowed Origin reaches auth layer (401 with WWW-Authenticate, not 403)
+    const rAllowed = await request(app)
+      .post('/mcp')
+      .set('Origin', 'https://chatgpt.com')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(rAllowed.status).toBe(401);
+    expect(rAllowed.headers['www-authenticate']).toContain('resource_metadata=');
+  });
+
+  it('exposes annotations, _meta.securitySchemes, and get_profile with openai/profile marker', async () => {
+    const config = makeConfig();
+    const client = new PeekViewClient({
+      peekviewUrl: config.peekviewUrl,
+      oauthEnabled: true,
+      oauthResourceUrl: 'https://mcp.example.com/mcp',
+      apiKey: config.apiKey,
+    });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    mswServer.use(
+      http.post('http://localhost:8080/api/v1/auth/oauth/exchange', async () => {
+        return HttpResponse.json({
+          access_token: 'at_alice_downstream_profile',
+          token_type: 'Bearer',
+          expires_in: 300,
+          user_id: 42,
+          username: 'alice',
+          scopes: ['read'],
+        });
+      }),
+    );
+
+    const listRes = await request(app)
+      .post('/mcp')
+      .set('Authorization', 'Bearer at_alice_for_profile')
+      .set('Accept', 'application/json, text/event-stream')
+      .send({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
+
+    expect(listRes.status).toBe(200);
+    const listedTools = listRes.body.result.tools as Array<Record<string, unknown>>;
+    const profileTool = listedTools.find((t) => t.name === 'get_profile');
+    expect(profileTool).toBeDefined();
+    expect((profileTool?._meta as Record<string, unknown>)?.['openai/profile']).toBe(true);
+    expect((profileTool?._meta as Record<string, unknown>)?.securitySchemes).toEqual([
+      { type: 'oauth2', scopes: ['read'] },
+    ]);
+    expect((profileTool?.annotations as Record<string, unknown>)?.readOnlyHint).toBe(true);
+
+    const deleteTool = listedTools.find((t) => t.name === 'delete_entry');
+    expect((deleteTool?.annotations as Record<string, unknown>)?.destructiveHint).toBe(true);
+    expect((deleteTool?._meta as Record<string, unknown>)?.securitySchemes).toEqual([
+      { type: 'oauth2', scopes: ['delete'] },
+    ]);
+
+    const callRes = await request(app)
+      .post('/mcp')
+      .set('Authorization', 'Bearer at_alice_for_profile')
+      .set('Accept', 'application/json, text/event-stream')
+      .send({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'get_profile', arguments: {} },
+      });
+
+    expect(callRes.status).toBe(200);
+    expect(callRes.body.result.isError).toBe(false);
+    expect(callRes.body.result.structuredContent).toEqual({
+      id: 'pv_user_42',
+      name: 'alice',
+      nickname: 'alice (PeekView)',
+    });
+  });
+});
