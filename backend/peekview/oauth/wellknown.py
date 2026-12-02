@@ -21,6 +21,7 @@ PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 DEFAULT_AUTHORIZATION_SERVER_PATH = "/oauth/authorize"
 DEFAULT_TOKEN_PATH = "/oauth/token"
 DEFAULT_REVOCATION_PATH = "/oauth/revoke"
+DEFAULT_REGISTRATION_PATH = "/oauth/register"
 
 RESPONSE_TYPES_SUPPORTED = ["code"]
 CODE_CHALLENGE_METHODS_SUPPORTED = ["S256"]
@@ -57,6 +58,7 @@ def _json(payload: dict) -> JSONResponse:
 
 def build_authorization_server_metadata(request: Request) -> dict:
     base = _base_url(request)
+    oauth_cfg = _oauth_config(request)
     metadata: dict = {
         "issuer": base,
         "authorization_endpoint": f"{base}{DEFAULT_AUTHORIZATION_SERVER_PATH}",
@@ -70,6 +72,10 @@ def build_authorization_server_metadata(request: Request) -> dict:
         "scopes_supported": _scopes_supported(request),
         "authorization_response_iss_parameter_supported": True,
     }
+    if getattr(oauth_cfg, "client_registration", "disabled") == "dynamic":
+        metadata["registration_endpoint"] = f"{base}{DEFAULT_REGISTRATION_PATH}"
+    if getattr(oauth_cfg, "cimd_enabled", False):
+        metadata["client_id_metadata_document_supported"] = True
     return metadata
 
 
