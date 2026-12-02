@@ -610,7 +610,7 @@ class OAuthClient(SQLModel, table=True):
     __tablename__ = "oauth_clients"
 
     id: int | None = Field(default=None, primary_key=True)
-    client_id: str = Field(..., max_length=128, unique=True, index=True)
+    client_id: str = Field(..., max_length=512, unique=True, index=True)
     client_name: str = Field(..., max_length=200)
     client_secret_hash: str | None = Field(default=None, max_length=128)
     redirect_uris: list[str] = Field(
@@ -663,7 +663,7 @@ class OAuthGrant(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, index=True)
-    client_id: str = Field(..., max_length=128, index=True)
+    client_id: str = Field(..., max_length=512, index=True)
     scopes: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     expires_at: datetime | None = Field(
         default=None,
@@ -703,7 +703,7 @@ class OAuthToken(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     grant_id: int | None = Field(default=None, index=True)
     user_id: int | None = Field(default=None, index=True)
-    client_id: str | None = Field(default=None, max_length=128, index=True)
+    client_id: str | None = Field(default=None, max_length=512, index=True)
     token_hash: str = Field(..., max_length=64, unique=True, index=True)
     token_type: str = Field(default="access", max_length=32)
     scope: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -737,7 +737,7 @@ class OAuthConsentPending(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, index=True)
-    client_id: str = Field(..., max_length=128, index=True)
+    client_id: str = Field(..., max_length=512, index=True)
     redirect_uri: str = Field(..., max_length=2000)
     scope: str = Field(default="", max_length=500)
     resource: str | None = Field(default=None, max_length=2000)

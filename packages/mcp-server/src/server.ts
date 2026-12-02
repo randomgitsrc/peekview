@@ -261,7 +261,9 @@ export function createExpressApp(
         resource: `${resourceBase}/mcp`,
         authorization_servers: [authServer],
         bearer_methods_supported: ['header'],
-        scopes_supported: ['read', 'write', 'delete'],
+        scopes_supported: process.env.MCP_OAUTH_SCOPES
+          ? process.env.MCP_OAUTH_SCOPES.split(/[\s,]+/).filter(Boolean)
+          : ['read', 'write', 'delete'],
       };
     };
     app.get('/.well-known/oauth-protected-resource', (_req, res) => {
@@ -285,10 +287,11 @@ export function createExpressApp(
     if (!auth.ok) {
       if (oauthEnabled && auth.status === 401) {
         const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
-        res.setHeader(
-          'WWW-Authenticate',
-          `Bearer resource_metadata="${resourceBase}/.well-known/oauth-protected-resource"`,
-        );
+        const hasAuthHeader = Boolean(req.headers.authorization?.trim());
+        const challenge = hasAuthHeader
+          ? `Bearer resource_metadata="${resourceBase}/.well-known/oauth-protected-resource", error="invalid_token"`
+          : `Bearer resource_metadata="${resourceBase}/.well-known/oauth-protected-resource"`;
+        res.setHeader('WWW-Authenticate', challenge);
       }
       res.status(auth.status).json({ error: auth.error });
       return;
