@@ -262,6 +262,7 @@ function consentParams() {
     code_challenge: read('code_challenge'),
     code_challenge_method: read('code_challenge_method'),
     response_type: read('response_type'),
+    resource: read('resource'),
   }
 }
 

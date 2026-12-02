@@ -1,13 +1,10 @@
-"""OAuth discovery metadata: authorization server (RFC 8414) and PRM (RFC 9728).
+"""OAuth discovery metadata: authorization server (RFC 8414), OIDC alias, and PRM (RFC 9728).
 
-Both endpoints must answer ``200 application/json`` for any ``Accept`` value —
-``*/*``, ``application/json`` and ``text/html`` alike (BDD-16/17).  ``text/html``
-matters because the SPA catch-all would otherwise serve ``index.html`` for these
-paths; the router has to be mounted before ``_setup_static_files`` (BDD-19).
-
-``registration_endpoint`` is only advertised when dynamic client registration is
-actually enabled (``config.oauth.client_registration == "dynamic"``); BDD-16/17
-asserts its absence for the default ``disabled`` mode.
+All discovery endpoints must answer ``200 application/json`` for any ``Accept``
+value — ``*/*``, ``application/json`` and ``text/html`` alike (BDD-16/17).
+``text/html`` matters because the SPA catch-all would otherwise serve
+``index.html`` for these paths; the router has to be mounted before
+``_setup_static_files`` (BDD-19).
 """
 
 from __future__ import annotations
@@ -18,11 +15,13 @@ from fastapi.responses import JSONResponse
 from peekview.oauth.store import derive_issuer
 
 AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization-server"
+OPENID_CONFIGURATION_PATH = "/.well-known/openid-configuration"
 PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 
 DEFAULT_AUTHORIZATION_SERVER_PATH = "/oauth/authorize"
 DEFAULT_TOKEN_PATH = "/oauth/token"
 DEFAULT_REVOCATION_PATH = "/oauth/revoke"
+DEFAULT_REGISTRATION_PATH = "/oauth/register"
 
 RESPONSE_TYPES_SUPPORTED = ["code"]
 CODE_CHALLENGE_METHODS_SUPPORTED = ["S256"]
@@ -59,6 +58,7 @@ def _json(payload: dict) -> JSONResponse:
 
 def build_authorization_server_metadata(request: Request) -> dict:
     base = _base_url(request)
+    oauth_cfg = _oauth_config(request)
     metadata: dict = {
         "issuer": base,
         "authorization_endpoint": f"{base}{DEFAULT_AUTHORIZATION_SERVER_PATH}",
@@ -70,13 +70,12 @@ def build_authorization_server_metadata(request: Request) -> dict:
         "code_challenge_methods_supported": list(CODE_CHALLENGE_METHODS_SUPPORTED),
         "token_endpoint_auth_methods_supported": list(TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED),
         "scopes_supported": _scopes_supported(request),
+        "authorization_response_iss_parameter_supported": True,
     }
-    # RFC 7591 dynamic client registration is NOT implemented in this release, so
-    # the AS metadata must never advertise a `registration_endpoint` — doing so
-    # would make standards-compliant clients (RFC 8414 discovery) call a route that
-    # returns 405. `client_registration="dynamic"` therefore only relaxes the
-    # *registration policy* surface; registering clients stays admin-only via
-    # `POST /api/v1/admin/oauth/clients`. See docs/process/oauth-deployment.md §1.1.
+    if getattr(oauth_cfg, "client_registration", "disabled") == "dynamic":
+        metadata["registration_endpoint"] = f"{base}{DEFAULT_REGISTRATION_PATH}"
+    if getattr(oauth_cfg, "cimd_enabled", False):
+        metadata["client_id_metadata_document_supported"] = True
     return metadata
 
 
@@ -92,6 +91,11 @@ def build_protected_resource_metadata(request: Request) -> dict:
 
 @wellknown_router.get(AUTHORIZATION_SERVER_PATH, include_in_schema=False)
 async def oauth_authorization_server_metadata(request: Request) -> JSONResponse:
+    return _json(build_authorization_server_metadata(request))
+
+
+@wellknown_router.get(OPENID_CONFIGURATION_PATH, include_in_schema=False)
+async def openid_configuration_metadata(request: Request) -> JSONResponse:
     return _json(build_authorization_server_metadata(request))
 
 

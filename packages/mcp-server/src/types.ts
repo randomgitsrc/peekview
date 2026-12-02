@@ -97,10 +97,25 @@ export interface SessionContext {
 
 export type ToolHandler = (args: unknown, context: SessionContext) => Promise<ToolResult>;
 
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export type ToolSecurityScheme =
+  | { type: 'noauth' }
+  | { type: 'oauth2'; scopes: string[] };
+
 export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: object;
+  outputSchema?: object;
+  annotations?: ToolAnnotations;
+  securitySchemes?: ToolSecurityScheme[];
+  _meta?: Record<string, unknown>;
   handler: ToolHandler;
 }
 
@@ -111,6 +126,8 @@ export interface ToolResult {
     mimeType?: string;
     data?: string;
   }>;
+  structuredContent?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
   isError?: boolean;
 }
 

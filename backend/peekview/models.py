@@ -707,6 +707,7 @@ class OAuthToken(SQLModel, table=True):
     token_hash: str = Field(..., max_length=64, unique=True, index=True)
     token_type: str = Field(default="access", max_length=32)
     scope: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    resource: str | None = Field(default=None, max_length=2000)
     parent_token_id: int | None = Field(default=None, index=True)
     expires_at: datetime | None = Field(
         default=None,
@@ -739,6 +740,7 @@ class OAuthConsentPending(SQLModel, table=True):
     client_id: str = Field(..., max_length=128, index=True)
     redirect_uri: str = Field(..., max_length=2000)
     scope: str = Field(default="", max_length=500)
+    resource: str | None = Field(default=None, max_length=2000)
     state: str | None = Field(default=None, max_length=500)
     code_challenge: str | None = Field(default=None, max_length=256)
     code_challenge_method: str | None = Field(default=None, max_length=16)

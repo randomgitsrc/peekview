@@ -23,7 +23,10 @@ from authlib.oauth2.rfc7636.challenge import (
 from sqlmodel import Session, select
 
 from peekview.models import OAuthGrant, OAuthToken
+from peekview.oauth.cimd import is_valid_redirect_uri
+from peekview.oauth.starlette_adapter import _current_audience_var
 from peekview.oauth.store import (
+    DEFAULT_ACCESS_AUDIENCE,
     AuthorizationCodeRecord,
     OAuthGrantAdapter,
     OAuthStore,
@@ -128,15 +131,30 @@ class PeekAuthorizationCodeGrant(grants.AuthorizationCodeGrant):
         if not store.consume_authorization_code(authorization_code):
             raise InvalidGrantError("Invalid 'code' in request.")
 
+        raw_req_resource = self.request.form.get("resource") if hasattr(self.request, "form") else None
+        req_resource = raw_req_resource.strip() if isinstance(raw_req_resource, str) and raw_req_resource.strip() else None
+        if req_resource is not None and not is_valid_redirect_uri(req_resource):
+            raise InvalidRequestError("Invalid 'resource' parameter.")
+        bound_resource = authorization_code.resource
+        if bound_resource and req_resource and req_resource != bound_resource:
+            raise InvalidGrantError("Token request 'resource' does not match authorization request.")
+        effective_resource = bound_resource or req_resource
+        effective_aud = effective_resource or DEFAULT_ACCESS_AUDIENCE
+
         self.request.user = user
         self.request.grant_id = authorization_code.grant_id
+        self.request.resource = effective_resource
 
         scope = authorization_code.get_scope()
-        token = self.generate_token(
-            user=user,
-            scope=scope,
-            include_refresh_token=client.check_grant_type("refresh_token"),
-        )
+        aud_token = _current_audience_var.set(effective_aud)
+        try:
+            token = self.generate_token(
+                user=user,
+                scope=scope,
+                include_refresh_token=client.check_grant_type("refresh_token"),
+            )
+        finally:
+            _current_audience_var.reset(aud_token)
         self.save_token(token)
         return 200, token, self.TOKEN_RESPONSE_HEADER
 
@@ -167,14 +185,47 @@ class PeekRefreshTokenGrant(grants.RefreshTokenGrant):
         if not user:
             raise InvalidGrantError("There is no 'user' for this token.")
 
-        if not store.revoke_refresh_token(refresh_token):
-            raise InvalidGrantError("Refresh token replay detected.")
+        raw_req_resource = self.request.form.get("resource") if hasattr(self.request, "form") else None
+        req_resource = raw_req_resource.strip() if isinstance(raw_req_resource, str) and raw_req_resource.strip() else None
+        if req_resource is not None and not is_valid_redirect_uri(req_resource):
+            raise InvalidRequestError("Invalid 'resource' parameter.")
+        bound_resource = refresh_token.resource
+        if bound_resource and req_resource and req_resource != bound_resource:
+            raise InvalidGrantError("Refresh request 'resource' does not match granted resource.")
+        effective_resource = bound_resource or req_resource
+        effective_aud = effective_resource or DEFAULT_ACCESS_AUDIENCE
+
+        persistent_mode = store.refresh_token_rotation == "persistent"
+        if persistent_mode:
+            if not store.extend_refresh_token(refresh_token):
+                raise InvalidGrantError("Refresh token is inactive or revoked.")
+            self.request.persist_refresh_token = False
+        else:
+            if not store.revoke_refresh_token(refresh_token):
+                raise InvalidGrantError("Refresh token replay detected.")
+            self.request.persist_refresh_token = True
 
         self.request.user = user
         self.request.grant_id = refresh_token.grant_id
         self.request.parent_token_id = refresh_token.token_id
+        self.request.resource = effective_resource
 
-        token = self.issue_token(user, refresh_token)
+        aud_token = _current_audience_var.set(effective_aud)
+        try:
+            if persistent_mode:
+                scope = self.request.payload.scope or refresh_token.get_scope()
+                token = self.generate_token(
+                    user=user,
+                    scope=scope,
+                    include_refresh_token=False,
+                )
+                presented_rt = self.request.form.get("refresh_token") if hasattr(self.request, "form") else None
+                if presented_rt:
+                    token["refresh_token"] = presented_rt
+            else:
+                token = self.issue_token(user, refresh_token)
+        finally:
+            _current_audience_var.reset(aud_token)
         self.save_token(token)
         return 200, token, self.TOKEN_RESPONSE_HEADER
 
