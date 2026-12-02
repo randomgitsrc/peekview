@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,6 +41,11 @@ from peekview.api.rate_limit import (
 from peekview.auth import require_admin
 from peekview.exceptions import NotFoundError, ValidationError
 from peekview.models import OAuthClient, User
+from peekview.oauth.cimd import (
+    is_cimd_client_id,
+    is_valid_redirect_uri,
+    resolve_or_sync_cimd_client,
+)
 from peekview.oauth.csrf import get_oauth_store, verify_consent_csrf
 from peekview.oauth.grants import register_grants
 from peekview.oauth.starlette_adapter import StarletteAuthorizationServer
@@ -64,6 +70,8 @@ SUPPORTED_CLIENT_AUTH_METHODS = frozenset(
 )
 DEFAULT_GRANT_TYPES = ["authorization_code", "refresh_token"]
 DENIED_ERROR = "access_denied"
+PROTOCOL_SCOPES = frozenset({"offline_access"})
+MAX_DYNAMIC_REDIRECT_URIS = 10
 
 
 class OAuthClientCreateRequest(BaseModel):
@@ -79,6 +87,19 @@ class OAuthClientCreateRequest(BaseModel):
     token_endpoint_auth_method: str = "none"
     scope: str | None = None
     client_secret: str | None = None
+
+
+class DynamicClientRegistrationRequest(BaseModel):
+    """RFC 7591 dynamic client registration request payload."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    client_name: str | None = None
+    redirect_uris: list[str] = []
+    grant_types: list[str] | None = None
+    response_types: list[str] | None = None
+    token_endpoint_auth_method: str = "none"
+    scope: str | None = None
 
 
 def _validation_error(code: str, message: str, details: Any = None) -> ValidationError:
@@ -137,21 +158,68 @@ def _resolve_client(store: OAuthStore, client_id: str) -> OAuthClient:
     return client
 
 
+def _oauth_config(request: Request):
+    config = getattr(request.app.state, "config", None)
+    return getattr(config, "oauth", None)
+
+
+def _cimd_enabled(request: Request) -> bool:
+    return bool(getattr(_oauth_config(request), "cimd_enabled", False))
+
+
+def _cimd_allowed_hosts(request: Request) -> list[str]:
+    return list(getattr(_oauth_config(request), "cimd_allowed_hosts", None) or [])
+
+
+def _dynamic_registration_enabled(request: Request) -> bool:
+    return getattr(_oauth_config(request), "client_registration", "disabled") == "dynamic"
+
+
+async def _resolve_client_with_cimd(
+    request: Request, store: OAuthStore, client_id: str
+) -> OAuthClient:
+    if _cimd_enabled(request) and is_cimd_client_id(client_id):
+        if not _allow_public_clients(request):
+            raise _validation_error(
+                "public_clients_disabled",
+                "Public clients are disabled (oauth.allow_public_clients=false)",
+            )
+        http_client = getattr(request.app.state, "cimd_http_client", None)
+        skip_dns_check = bool(getattr(request.app.state, "cimd_skip_dns_check", False))
+        allowed_scopes = " ".join(sorted(_allowed_config_scopes(request)))
+        try:
+            return await resolve_or_sync_cimd_client(
+                store,
+                client_id,
+                allowed_scopes=allowed_scopes,
+                allowed_hosts=_cimd_allowed_hosts(request),
+                http_client=http_client,
+                skip_dns_check=skip_dns_check,
+            )
+        except ValueError as exc:
+            raise _validation_error("invalid_client", str(exc)) from exc
+    return _resolve_client(store, client_id)
+
+
 def _validate_requested_scopes(
     request: Request, client: OAuthClient, raw_scope: str | None
 ) -> str:
-    client_scopes = parse_scopes(client.scope)
-    requested = parse_scopes(raw_scope) if raw_scope else frozenset(client_scopes)
-    if not requested:
-        raise _validation_error("scope_forbidden", "Requested scope is forbidden")
-    forbidden = sorted(requested - (_allowed_config_scopes(request) & client_scopes))
+    client_scopes = parse_scopes(client.scope) - PROTOCOL_SCOPES
+    raw_requested = parse_scopes(raw_scope) if raw_scope else frozenset(client_scopes)
+    business_requested = raw_requested - PROTOCOL_SCOPES
+    if not business_requested:
+        if raw_requested & PROTOCOL_SCOPES:
+            business_requested = frozenset(_allowed_config_scopes(request) & client_scopes)
+        if not business_requested:
+            raise _validation_error("scope_forbidden", "Requested scope is forbidden")
+    forbidden = sorted(business_requested - (_allowed_config_scopes(request) & client_scopes))
     if forbidden:
         raise _validation_error(
             "scope_forbidden",
             "Requested scope is forbidden",
             {"forbidden_scopes": forbidden},
         )
-    return normalize_scopes_str(" ".join(sorted(requested)))
+    return normalize_scopes_str(" ".join(sorted(business_requested)))
 
 
 def _generate_authorization_code() -> str:
@@ -172,7 +240,7 @@ async def get_consent_context(
     user: User = Depends(require_non_oauth_auth),
 ) -> dict[str, Any]:
     store = get_oauth_store(request)
-    client = _resolve_client(store, client_id)
+    client = await _resolve_client_with_cimd(request, store, client_id)
 
     if redirect_uri not in (client.redirect_uris or []):
         raise _validation_error("invalid_client", "Invalid client_id or redirect_uri")
@@ -298,6 +366,98 @@ async def oauth_revoke_endpoint(request: Request) -> Any:
     return await server.handle_revocation_request(request)
 
 
+@router.post("/oauth/register", status_code=201, include_in_schema=False)
+@limiter.limit(oauth_token_rate_limit)
+async def oauth_register_client(
+    body: DynamicClientRegistrationRequest,
+    request: Request,
+) -> dict[str, Any]:
+    if not _dynamic_registration_enabled(request):
+        from peekview.exceptions import ForbiddenError
+
+        raise ForbiddenError("Dynamic client registration is disabled")
+
+    redirect_uris = list(dict.fromkeys(body.redirect_uris or []))
+    if not redirect_uris or len(redirect_uris) > MAX_DYNAMIC_REDIRECT_URIS:
+        raise _validation_error(
+            "invalid_redirect_uri",
+            "redirect_uris must contain between 1 and 10 valid URIs",
+        )
+    if not all(is_valid_redirect_uri(uri) for uri in redirect_uris):
+        raise _validation_error(
+            "invalid_redirect_uri",
+            "Each redirect_uri must use https:// or loopback http:// without fragments",
+        )
+
+    auth_method = body.token_endpoint_auth_method or "none"
+    if auth_method not in SUPPORTED_CLIENT_AUTH_METHODS:
+        raise _validation_error(
+            "invalid_client_metadata", "Unsupported token_endpoint_auth_method"
+        )
+    if auth_method == "none" and not _allow_public_clients(request):
+        raise _validation_error(
+            "public_clients_disabled",
+            "Public clients are disabled (oauth.allow_public_clients=false)",
+        )
+
+    grant_types = list(body.grant_types or DEFAULT_GRANT_TYPES)
+    if not grant_types or not set(grant_types) <= SUPPORTED_GRANT_TYPES:
+        raise _validation_error("invalid_client_metadata", "Unsupported grant_types")
+    response_types = list(body.response_types or ["code"])
+    if not response_types or not set(response_types) <= SUPPORTED_RESPONSE_TYPES:
+        raise _validation_error("invalid_client_metadata", "Unsupported response_types")
+
+    allowed_scopes = _allowed_config_scopes(request)
+    if body.scope:
+        requested_business = parse_scopes(body.scope) - PROTOCOL_SCOPES
+        if not requested_business:
+            requested_business = allowed_scopes
+        forbidden = sorted(requested_business - allowed_scopes)
+        if forbidden:
+            raise _validation_error(
+                "invalid_client_metadata",
+                "Requested scope is forbidden",
+                {"forbidden_scopes": forbidden},
+            )
+        scope = normalize_scopes_str(" ".join(sorted(requested_business)))
+    else:
+        scope = " ".join(sorted(allowed_scopes))
+
+    client_name = (body.client_name or "").strip()[:128] or "Dynamic OAuth Client"
+    client_id = f"dcr_{secrets.token_urlsafe(18)}"
+    plaintext_secret: str | None = None
+    if auth_method != "none":
+        plaintext_secret = secrets.token_urlsafe(32)
+
+    store = get_oauth_store(request)
+    client, _ = store.create_or_update_client(
+        client_id=client_id,
+        client_name=client_name,
+        redirect_uris=redirect_uris,
+        grant_types=grant_types,
+        response_types=response_types,
+        token_endpoint_auth_method=auth_method,
+        scope=scope,
+        client_secret=plaintext_secret,
+        user_id=None,
+    )
+
+    payload: dict[str, Any] = {
+        "client_id": client.client_id,
+        "client_id_issued_at": int(time.time()),
+        "client_name": client.client_name,
+        "redirect_uris": list(client.redirect_uris or []),
+        "grant_types": list(client.grant_types or []),
+        "response_types": list(client.response_types or []),
+        "token_endpoint_auth_method": client.token_endpoint_auth_method,
+        "scope": client.scope,
+    }
+    if plaintext_secret is not None:
+        payload["client_secret"] = plaintext_secret
+        payload["client_secret_expires_at"] = 0
+    return payload
+
+
 @router.get("/api/v1/auth/oauth/grants")
 async def list_oauth_grants(
     request: Request,
@@ -411,7 +571,7 @@ async def list_oauth_clients(
     return {"items": [_client_payload(client) for client in clients]}
 
 
-@router.delete("/api/v1/admin/oauth/clients/{client_id}")
+@router.delete("/api/v1/admin/oauth/clients/{client_id:path}")
 async def delete_oauth_client(
     client_id: str,
     request: Request,

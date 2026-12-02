@@ -417,6 +417,14 @@ class PeekOAuth(BaseSettings):
         default="",
         description="Dedicated OAuth signing secret (empty = reuse auth.secret_key)",
     )
+    cimd_enabled: bool = Field(
+        default=False,
+        description="Enable OAuth Client ID Metadata Documents (CIMD) for HTTPS URL client_ids",
+    )
+    cimd_allowed_hosts: list[str] = Field(
+        default_factory=list,
+        description="Optional hostname allowlist for CIMD metadata URLs (empty = any public HTTPS host)",
+    )
 
     @field_validator("access_token_ttl_seconds", "refresh_token_ttl_seconds")
     @classmethod

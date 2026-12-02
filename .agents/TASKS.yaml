@@ -20,7 +20,7 @@ tasks:
   - id: "T003"
     milestone: "M2"
     title: "后端 RFC 7591 动态客户端注册（POST /oauth/register）及 dynamic 模式 registration_endpoint 公布与 offline_access 协议 scope 兼容"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T001"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/oauth/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_wellknown.py tests/test_tpv0107_oauth_as.py -q)"
@@ -28,7 +28,7 @@ tasks:
   - id: "T004"
     milestone: "M2"
     title: "后端 CIMD 支持：HTTPS URL client_id 拉取、SSRF 防护、upsert 落库至 oauth_clients 以兼容 DB 校验与吊销，并公布元数据开关"
-    status: "TODO"
+    status: "DONE"
     depends_on: ["T003"]
     fail_count: 0
     verify_cmd: "env -u PYTHONPATH backend/.venv/bin/ruff check backend/peekview/oauth/ backend/tests/ && (cd backend && env -u PYTHONPATH .venv/bin/pytest tests/test_oauth_mcp_compat.py tests/test_tpv0107_wellknown.py tests/test_tpv0107_oauth_as.py -q)"
