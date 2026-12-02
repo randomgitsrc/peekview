@@ -70,7 +70,7 @@ export class PeekViewClient {
   private currentGrant: DownstreamGrant | null = null;
   private exchangeInFlight: Promise<DownstreamGrant | null> | null = null;
   private exchangedGrants = new Map<string, DownstreamGrant>();
-  private issuedDownstreamTokens = new Set<string>();
+  private issuedDownstreamTokens = new Map<string, number>();
   private oauthProvider?: PeekViewOAuthClientProvider;
 
   constructor(config: ClientConfig) {
@@ -240,7 +240,7 @@ export class PeekViewClient {
 
       const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
       const rotatedAccessToken = data.access_token;
-      this.issuedDownstreamTokens.add(rotatedAccessToken);
+      this.recordIssuedDownstreamToken(rotatedAccessToken, Date.now() + expiresIn * 1000);
 
       if (typeof data.refresh_token === 'string' && data.refresh_token.length > 0) {
         this.oauthRefreshToken = data.refresh_token;
@@ -350,6 +350,23 @@ export class PeekViewClient {
     }
   }
 
+  private recordIssuedDownstreamToken(token: string, expiresAt: number): void {
+    const now = Date.now();
+    if (this.issuedDownstreamTokens.size >= MAX_EXCHANGED_CACHE_SIZE) {
+      for (const [key, exp] of this.issuedDownstreamTokens) {
+        if (exp <= now) {
+          this.issuedDownstreamTokens.delete(key);
+        }
+      }
+      while (this.issuedDownstreamTokens.size >= MAX_EXCHANGED_CACHE_SIZE) {
+        const oldest = this.issuedDownstreamTokens.keys().next().value;
+        if (!oldest) break;
+        this.issuedDownstreamTokens.delete(oldest);
+      }
+    }
+    this.issuedDownstreamTokens.set(token, expiresAt);
+  }
+
   private async exchangeInboundSubjectToken(
     subjectToken: string,
     callerToken: string,
@@ -408,7 +425,7 @@ export class PeekViewClient {
         userId: data.user_id,
         username: data.username,
       };
-      this.issuedDownstreamTokens.add(grant.accessToken);
+      this.recordIssuedDownstreamToken(grant.accessToken, grant.expiresAt);
       if (this.exchangedGrants.size >= MAX_EXCHANGED_CACHE_SIZE) {
         const oldestKey = this.exchangedGrants.keys().next().value;
         if (oldestKey) {
@@ -502,8 +519,12 @@ export class PeekViewClient {
     if (!userToken.startsWith(CREDENTIAL_PREFIXES.OAUTH_ACCESS_TOKEN)) {
       return userToken;
     }
-    if (this.issuedDownstreamTokens.has(userToken)) {
-      return userToken;
+    const issuedExpiry = this.issuedDownstreamTokens.get(userToken);
+    if (issuedExpiry !== undefined) {
+      if (issuedExpiry > Date.now()) {
+        return userToken;
+      }
+      this.issuedDownstreamTokens.delete(userToken);
     }
     const grant = await this.getDownstreamGrant();
     if (!grant) {

@@ -29,6 +29,7 @@ MAX_CIMD_URL_LENGTH = 512
 MAX_CIMD_BODY_BYTES = 65_536
 CIMD_FETCH_TIMEOUT_SECONDS = 5.0
 CIMD_CACHE_TTL_SECONDS = 300.0
+MAX_CIMD_CACHE_ENTRIES = 256
 SUPPORTED_CIMD_AUTH_METHODS = frozenset({"none"})
 
 _FORBIDDEN_HOST_SUFFIXES = (".local", ".internal", ".localhost")
@@ -184,33 +185,48 @@ async def fetch_cimd_metadata(
         timeout=CIMD_FETCH_TIMEOUT_SECONDS,
         follow_redirects=False,
     )
+    body_chunks: list[bytes] = []
+    total_bytes = 0
     try:
-        response = await client.get(
+        async with client.stream(
+            "GET",
             client_id,
             headers={"Accept": "application/json"},
-        )
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError(f"CIMD endpoint returned HTTP {response.status_code}")
+
+            content_type = (response.headers.get("content-type") or "").lower()
+            if "json" not in content_type:
+                raise ValueError("CIMD response is not JSON")
+
+            raw_length = response.headers.get("content-length")
+            if raw_length and raw_length.isdigit() and int(raw_length) > MAX_CIMD_BODY_BYTES:
+                raise ValueError("CIMD document exceeds maximum allowed size")
+
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_CIMD_BODY_BYTES:
+                    raise ValueError("CIMD document exceeds maximum allowed size")
+                body_chunks.append(chunk)
     except httpx.HTTPError as exc:
         raise ValueError(f"Failed to fetch CIMD document: {exc}") from exc
     finally:
         if owns_client:
             await client.aclose()
 
-    if response.status_code != 200:
-        raise ValueError(f"CIMD endpoint returned HTTP {response.status_code}")
-
-    if len(response.content) > MAX_CIMD_BODY_BYTES:
-        raise ValueError("CIMD document exceeds maximum allowed size")
-
-    content_type = (response.headers.get("content-type") or "").lower()
-    if "json" not in content_type:
-        raise ValueError("CIMD response is not JSON")
-
     try:
-        raw_doc = json.loads(response.content.decode("utf-8"))
+        raw_doc = json.loads(b"".join(body_chunks).decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError("CIMD response is not valid UTF-8 JSON") from exc
 
     normalized = validate_cimd_document(client_id, raw_doc)
+    if len(_cimd_cache) >= MAX_CIMD_CACHE_ENTRIES:
+        expired_keys = [k for k, (exp, _) in _cimd_cache.items() if exp <= now]
+        for k in expired_keys:
+            _cimd_cache.pop(k, None)
+        while len(_cimd_cache) >= MAX_CIMD_CACHE_ENTRIES:
+            _cimd_cache.pop(next(iter(_cimd_cache)))
     _cimd_cache[client_id] = (now + CIMD_CACHE_TTL_SECONDS, normalized)
     return normalized
 

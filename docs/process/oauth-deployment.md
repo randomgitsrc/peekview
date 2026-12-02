@@ -75,6 +75,8 @@ pipx upgrade peekview
 # 2) 配置 OAuth（示例：启用 + 允许公共客户端 + 显式 issuer）
 export PEEKVIEW_OAUTH__ENABLED=true
 export PEEKVIEW_OAUTH__ALLOW_PUBLIC_CLIENTS=true
+# 与 MCP PRM 的 scopes_supported 对齐（若后端仅开放 read/write，请同步设 MCP_OAUTH_SCOPES=read,write）
+export PEEKVIEW_OAUTH__ALLOWED_SCOPES='["read","write","delete"]'
 export PEEKVIEW_OAUTH__ISSUER_URL=https://your.host.example
 
 # 3) 重启

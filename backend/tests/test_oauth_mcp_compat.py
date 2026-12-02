@@ -848,3 +848,25 @@ async def test_t008_introspect_expected_audience_and_multiuser_token_exchange(tm
         assert (
             await ac.get("/api/v1/entries", headers={"Authorization": f"Bearer {alice_downstream}"})
         ).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_review_cimd_rejects_oversized_streaming_body():
+    clear_cimd_cache()
+    url = "https://chatgpt.com/oauth/huge-client.json"
+
+    def huge_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=b" " * (70 * 1024),
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(huge_handler)) as mock_client:
+        with pytest.raises(ValueError, match="maximum allowed size"):
+            await fetch_cimd_metadata(
+                url,
+                allowed_hosts=["chatgpt.com"],
+                http_client=mock_client,
+                skip_dns_check=True,
+            )

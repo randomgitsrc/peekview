@@ -150,6 +150,7 @@ describe('T009: Multi-user remote MCP OAuth token exchange & caching', () => {
       .send(listReq);
     expect(rBad.status).toBe(401);
     expect(rBad.headers['www-authenticate']).toContain('resource_metadata=');
+    expect(rBad.headers['www-authenticate']).toContain('error="invalid_token"');
 
     expect(exchangeCalls).toHaveLength(3);
     expect(exchangeCalls[0]).toEqual({
