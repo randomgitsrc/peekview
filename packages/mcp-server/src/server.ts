@@ -42,13 +42,45 @@ export function createMCPServer(tools: ToolDefinition[]): Server {
     }
   );
 
+  const defaultToolMeta = (toolName: string) => {
+    if (toolName === 'delete_entry') {
+      return {
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+        securitySchemes: [{ type: 'oauth2' as const, scopes: ['delete'] }],
+      };
+    }
+    if (toolName === 'create_entry' || toolName === 'publish_files') {
+      return {
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+        securitySchemes: [{ type: 'oauth2' as const, scopes: ['write'] }],
+      };
+    }
+    return {
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      securitySchemes: [{ type: 'oauth2' as const, scopes: ['read'] }],
+    };
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
-      tools: tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema,
-      })),
+      tools: tools.map((t) => {
+        const defaults = defaultToolMeta(t.name);
+        const annotations = t.annotations ?? defaults.annotations;
+        const securitySchemes = t.securitySchemes ?? defaults.securitySchemes;
+        const meta: Record<string, unknown> = {
+          securitySchemes,
+          ...(t._meta ?? {}),
+        };
+        return {
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+          annotations,
+          securitySchemes,
+          _meta: meta,
+        };
+      }),
     };
   });
 
@@ -161,25 +193,40 @@ async function authenticate(
   }
 }
 
+function normalizeOrigin(value: string): string | null {
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 function isValidOrigin(origin: string | undefined, allowedOrigins: string[]): boolean {
   if (!origin) return true;
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return false;
+  if (isLoopbackOrigin(normalized)) return true;
 
-  const alwaysAllowed = [
-    'http://localhost',
-    'http://127.0.0.1',
-    'https://localhost',
-    'https://127.0.0.1',
-  ];
-
-  if (alwaysAllowed.some(allowed => origin.startsWith(allowed))) {
-    return true;
-  }
-
-  // DNS rebinding protection: even with CORS *, validate explicit origins
-  // Only allow origins that are explicitly listed (not wildcard)
-  return allowedOrigins.some(allowed => {
-    if (allowed === '*') return false;
-    return origin === allowed || origin.startsWith(allowed);
+  // DNS rebinding protection: require exact origin match against explicit allowlist (no wildcard, no prefix match)
+  return allowedOrigins.some((allowed) => {
+    const trimmed = allowed.trim();
+    if (!trimmed || trimmed === '*') return false;
+    const normalizedAllowed = normalizeOrigin(trimmed);
+    return normalizedAllowed !== null && normalized === normalizedAllowed;
   });
 }
 
@@ -195,7 +242,7 @@ export function createExpressApp(
   app.use(cors({
     origin: corsOrigins,
     methods: ['GET', 'POST', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'mcp-session-id', 'X-Peekview-Namespace'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'mcp-session-id', 'MCP-Protocol-Version', 'X-Peekview-Namespace'],
     exposedHeaders: ['mcp-session-id', 'WWW-Authenticate'],
   }));
 
@@ -207,15 +254,21 @@ export function createExpressApp(
   });
 
   if (oauthEnabled) {
-    app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+    const buildPrmPayload = () => {
       const resourceBase = (config.publicUrl || config.peekviewUrl).replace(/\/$/, '');
       const authServer = (config.oauthIssuerUrl || config.peekviewUrl).replace(/\/$/, '');
-      res.json({
+      return {
         resource: `${resourceBase}/mcp`,
         authorization_servers: [authServer],
         bearer_methods_supported: ['header'],
         scopes_supported: ['read', 'write', 'delete'],
-      });
+      };
+    };
+    app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+      res.json(buildPrmPayload());
+    });
+    app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
+      res.json(buildPrmPayload());
     });
   }
 

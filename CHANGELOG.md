@@ -9,6 +9,11 @@
 
 ### 新增
 
+- **Gemini & ChatGPT 远程 MCP OAuth 2.1 完整适配**：
+  - 后端 OAuth AS 新增 `/.well-known/openid-configuration` 发现别名、RFC 9207 授权回调 `iss` 参数、RFC 7591 动态客户端注册（`POST /oauth/register`，`client_registration=dynamic` 时开放）、ChatGPT CIMD（带 SSRF 防护、SEP-3149 过渡字段兼容与 `oauth_clients` 同步落库）、RFC 8707 `resource`→`aud` 全链路绑定（含前端 `OAuthConsentView` 透传）、`offline_access` 协议 scope 兼容、以及 `PEEKVIEW_OAUTH__REFRESH_TOKEN_ROTATION=persistent`（适配 Gemini Persistent Linking）
+  - 后端 `/api/v1/auth/oauth/introspect` 支持可选 `expected_audience`，并新增第一方受保护令牌交换端点 `POST /api/v1/auth/oauth/exchange`，支持远程 MCP Server 按入站用户动态换取短生命周期 `aud=peekview-api` 下游令牌（无 passthrough，解除单用户限制）
+  - MCP Server 新增 `/.well-known/oauth-protected-resource/mcp` 路径插入发现、多用户动态令牌交换缓存、工具级 `annotations` 与 `_meta.securitySchemes` 声明、以及面向 ChatGPT 多账号识别的 `get_profile` 工具（`_meta["openai/profile"]: true`）；修复 `isValidOrigin` 为精确 Origin 匹配防前缀绕过
+
 - **统一访问认证与 MCP 授权体系（TPV0107）**：把原先分散在 `api/*` 与 `services/*` 的权限判断收敛为一套四层合取式决策——L1 身份 → L2 凭证与授权域 → L3 用户资源权限 → L4 资源规则，`backend/peekview/security/access_decision.py` 的 `decide()` 是唯一出口。三个不变量由测试守护：I1（scope 不能提权，取交集而非并集）、I2（缺省拒绝，空 scope 不等于全权）、I3（L4 不被 L2 短路，L4 内零 `is_admin`）
 - 内置 OAuth 2.1 授权服务器（`backend/peekview/oauth/`，authlib rfc6749 核心 + 自写存储与适配层）：授权码 + PKCE（强制 S256）、refresh 轮换（重放即吊销整链）、有状态令牌（库内只存 `sha256` 摘要）、RFC 8414 / 9728 元数据发现、管理员客户端管理与用户自助撤销。默认**关闭**，开启后不影响既有登录 / `pv_` API Key / 分享链接 / MCP `pv_` 模式
 - MCP Server 支持 OAuth 接入（Streamable HTTP）：客户端可用 `at_` 访问令牌接入，MCP 以自身第一方凭证向 `/api/v1/auth/oauth/introspect` 校验入站令牌（**不原样转发**客户端令牌，符合 MCP 2026-07-28 硬要求），下游凭证「换取一次 + 缓存 + 单飞 + 落盘」避免轮换自毁
