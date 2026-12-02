@@ -29,6 +29,7 @@ export interface ConfigFileData {
   server?: {
     host?: string;
     port?: number;
+    public_url?: string;
     cors_origins?: string;
     mode?: 'local' | 'remote';
     allowed_paths?: string[];
