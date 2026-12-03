@@ -291,11 +291,9 @@ bump-version:
 	@echo "           直接 push 会让远端 tag 永久缺少 amend 补入的内容（DEBT0021）。"
 	@echo "     校验：git rev-parse v$(NEW_VERSION) == git rev-parse HEAD"
 	@echo ""
-	@echo "  3. 运行测试并发布（二选一，勿重复发同名版本）："
-	@echo "     a) CI trusted publishing（推荐）：git push && git push origin v$(NEW_VERSION)"
-	@echo "     b) 本地：make publish && git push"
-	@echo "     make pre-publish-quick  # 快速检查"
-	@echo "     make publish            # 发布到 PyPI"
+	@echo "  3. 推送代码与 tag，由 GitHub Deployments 自动发布："
+	@echo "     git push && git push origin v$(NEW_VERSION)"
+	@echo "     （应急兜底才用：make publish FORCE_LOCAL_PUBLISH=1）"
 	@echo ""
 	@echo "  4. 查看整体流程：docs/process/release.md（含两条发布路径对比、工具链说明）"
 	@echo ""
@@ -501,8 +499,16 @@ pre-publish: clean build dev check-version check-changelog test verify-wheel
 
 # Publish pipeline: 每次重建 static+wheel（build-fast）→ 校验版本一致 → 只上传该版本 wheel
 publish:
+	@if [ "$(FORCE_LOCAL_PUBLISH)" != "1" ]; then \
+		echo ""; \
+		echo "✗ 已禁用默认本地发布，避免与 GitHub Deployments (publish.yml) 重复发布同名版本冲突。"; \
+		echo "  标准发布流程：make ship → 填 CHANGELOG.md → git tag -f → git push && git push --tags"; \
+		echo "  仅在 CI 不可用需紧急兜底时执行：make publish FORCE_LOCAL_PUBLISH=1"; \
+		echo ""; \
+		exit 1; \
+	fi
 	@echo ""
-	@echo "⚠️  你正在走【本地发布】路径（跳过 CI）。"
+	@echo "⚠️  你正在走【应急本地发布】路径（FORCE_LOCAL_PUBLISH=1，跳过 CI）。"
 	@echo "    正常流程请用：make ship  →  填 CHANGELOG  →  git tag -f  →  git push --tags"
 	@echo "    CI 会自动上传；本命令仅用于 CI 不可用时的兜底。"
 	@echo "    继续本地发布会在 push tag 时导致 CI 重复发布失败（PyPI 不接受重名版本）。"
@@ -833,8 +839,16 @@ publish-npm-dry:
 	@echo "✓ Dry-run complete"
 
 publish-npm:
+	@if [ "$(FORCE_LOCAL_PUBLISH)" != "1" ]; then \
+		echo ""; \
+		echo "✗ 已禁用默认本地 npm 发布，避免与 GitHub Deployments (publish-npm.yml) 重复发布冲突。"; \
+		echo "  标准发布流程：make ship → 填 CHANGELOG.md → git tag -f → git push && git push --tags"; \
+		echo "  仅在 CI 不可用需紧急兜底时执行：make publish-npm FORCE_LOCAL_PUBLISH=1"; \
+		echo ""; \
+		exit 1; \
+	fi
 	@echo ""
-	@echo "⚠️  你正在走【本地发布】路径（跳过 CI）。"
+	@echo "⚠️  你正在走【应急本地发布】路径（FORCE_LOCAL_PUBLISH=1，跳过 CI）。"
 	@echo "    正常流程请用：make ship（涉及 mcp-server 改动时会自动 bump）→ git push --tags"
 	@echo "    CI 的 publish-npm.yml 会自动上传；本命令仅用于兜底。"
 	@echo ""
