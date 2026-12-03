@@ -56,7 +56,21 @@ describe('T009: Multi-user remote MCP OAuth token exchange & caching', () => {
     const exchangeCalls: Array<{ subject_token: string; expected_audience?: string; caller: string | null }> = [];
     const seenApiAuthHeaders: string[] = [];
 
+    let aliceRevoked = false;
     mswServer.use(
+      http.post('http://localhost:8080/api/v1/auth/oauth/introspect', async ({ request: req }) => {
+        const body = (await req.json()) as { token?: string; expected_audience?: string };
+        if (body.expected_audience && body.expected_audience !== 'https://mcp.example.com/mcp') {
+          return HttpResponse.json({ active: false });
+        }
+        if (body.token === 'at_alice_inbound' && !aliceRevoked) {
+          return HttpResponse.json({ active: true, user_id: 101, username: 'alice', scopes: ['read', 'write'] });
+        }
+        if (body.token === 'at_bob_inbound') {
+          return HttpResponse.json({ active: true, user_id: 202, username: 'bob', scopes: ['read'] });
+        }
+        return HttpResponse.json({ active: false });
+      }),
       http.post('http://localhost:8080/api/v1/auth/oauth/exchange', async ({ request: req }) => {
         const body = (await req.json()) as { subject_token: string; expected_audience?: string };
         exchangeCalls.push({
@@ -165,6 +179,16 @@ describe('T009: Multi-user remote MCP OAuth token exchange & caching', () => {
     ]);
     expect(seenApiAuthHeaders.join(' ')).not.toContain('at_alice_inbound');
     expect(seenApiAuthHeaders.join(' ')).not.toContain('at_bob_inbound');
+
+    // Grant revocation must immediately invalidate cached exchange (no stale 200 window)
+    aliceRevoked = true;
+    const rAliceAfterRevoke = await request(app)
+      .post('/mcp')
+      .set('Authorization', 'Bearer at_alice_inbound')
+      .set('Accept', 'application/json, text/event-stream')
+      .send(listReq);
+    expect(rAliceAfterRevoke.status).toBe(401);
+    expect(rAliceAfterRevoke.headers['www-authenticate']).toContain('error="invalid_token"');
   });
 });
 
@@ -247,6 +271,14 @@ describe('T010 & T011: PRM /mcp subpath, exact Origin validation, tool securityS
     const app = createExpressApp(createTools(client, config), config, client);
 
     mswServer.use(
+      http.post('http://localhost:8080/api/v1/auth/oauth/introspect', async () => {
+        return HttpResponse.json({
+          active: true,
+          user_id: 42,
+          username: 'alice',
+          scopes: ['read'],
+        });
+      }),
       http.post('http://localhost:8080/api/v1/auth/oauth/exchange', async () => {
         return HttpResponse.json({
           access_token: 'at_alice_downstream_profile',
