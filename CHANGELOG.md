@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+## [mcp-v0.13.0] - 2026-12-03
+
+### 新增
+
+- **远程多用户 OAuth 2.1（Gemini & ChatGPT 兼容）**：支持通过 `POST /api/v1/auth/oauth/exchange` 为每个授权用户动态换取短期下游令牌（无 passthrough，解除单用户限制），并发多用户访问严格隔离
+- 新增 `/.well-known/oauth-protected-resource/mcp`（RFC 9728 路径插入发现）、`MCP_PUBLIC_URL`（双域名部署下独立声明 PRM `resource` 与 RFC 8707 `expected_audience`）、`MCP_OAUTH_SCOPES` 可配置 scope 列表
+- 为全部 MCP 工具声明 `annotations` 与 `_meta.securitySchemes`，新增面向 ChatGPT 多账号识别的只读 `get_profile` 工具（`_meta["openai/profile"]: true`）
+
+### 修复
+
+- 缓存命中时通过 `/api/v1/auth/oauth/introspect` 实时复验入站令牌状态，确保用户撤销 Grant 后立即返回 `401`（无残留缓存窗口）
+- 修复已废弃的旧单用户 `MCP_OAUTH_REFRESH_TOKEN` 路径：强制校验 `downstream_scopes ⊆ inbound_scopes`，防止静态 Refresh Token 越权
+- 修复 `isValidOrigin` 为精确 Origin 匹配防前缀绕过；鉴权失败的 Bearer 请求在 `WWW-Authenticate` 中规范返回 `error="invalid_token"`；为 `issuedDownstreamTokens` 增加 TTL 与容量上限防内存增长
+
+## [0.29.0] - 2026-12-03
+
 ### 新增
 
 - **Gemini & ChatGPT 远程 MCP OAuth 2.1 完整适配**：
