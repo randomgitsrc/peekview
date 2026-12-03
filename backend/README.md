@@ -202,7 +202,7 @@ cd backend && .venv/bin/python -m pytest tests/
 make debug-start                        # dev server on :8888 (isolated data)
 ```
 
-Multi-instance testing: `make debug-extra PORT=8889` (port + data isolation) — see [debug workflow](docs/process/debug-workflow.md).
+Multi-instance testing: `make debug-extra PORT=8889` (port + data isolation) — see [debug workflow](../docs/process/debug-workflow.md).
 
 ## License
 

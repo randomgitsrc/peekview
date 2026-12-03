@@ -51,7 +51,7 @@ peekview-mcp serve
 
 - **Read**: pass a PeekView link to `get_entry` and get clean content back — see [MCP Server README](packages/mcp-server/README.md)
 - **Write**: `publish_files` (MCP local) / `create_entry` (MCP remote) / `peekview create` (CLI)
-- **MCP clients**: Claude Code, OpenCode, Cursor, and any MCP-compatible tool
+- **MCP clients**: Claude Code, OpenCode, Cursor, Google Gemini, OpenAI ChatGPT (via optional OAuth 2.1), and any MCP-compatible tool
 
 ```json
 {
@@ -69,6 +69,7 @@ peekview-mcp serve
 | Backend API & CLI reference | [backend/README.md](backend/README.md) |
 | MCP Server (tools, config, deployment) | [packages/mcp-server/README.md](packages/mcp-server/README.md) |
 | Deployment guide | [docs/guides/DEPLOYMENT.md](docs/guides/DEPLOYMENT.md) |
+| OAuth 2.1 & remote MCP (Gemini / ChatGPT) | [docs/process/oauth-deployment.md](docs/process/oauth-deployment.md) |
 | Debugging workflow | [docs/process/debug-workflow.md](docs/process/debug-workflow.md) |
 | Changelog | [CHANGELOG.md](CHANGELOG.md) |
 

@@ -31,8 +31,8 @@ def check_api_docs(routes):
     docs_to_check = [
         "README.md",
         "backend/README.md",
-        "docs/DEPLOYMENT.md",
-        "docs/DEBUGGING.md",
+        "docs/guides/DEPLOYMENT.md",
+        "docs/guides/DEBUGGING.md",
     ]
 
     all_content = ""
