@@ -91,7 +91,7 @@ MCP Server 是独立的 Node.js 进程（`@peekview/mcp-server`），通过环�
 - **实际用途**：在 `MCP_OAUTH_ENABLED=true` 模式下，`PEEKVIEW_API_KEY` **仅**用于 MCP Server 作为第一方调用方访问后端的 `POST /api/v1/auth/oauth/introspect`（实时撤销复验）与 `POST /api/v1/auth/oauth/exchange`（换取短期 per-user 下游令牌），**绝不**用于代替 OAuth 用户调用业务 API。
 - **为什么当前要求全权 `pv_` Key**：后端第一方守卫 `require_non_oauth_auth`（`credential_limit(..., "forbidden")`）要求调用方为第一方会话凭据或具备全部四类 Scope（`read`/`write`/`share`/`delete`，或创建时不限 `scopes` 的 legacy Key）的 `pv_` Key。若误配限权 Key（如仅 `read,write,delete`），`/introspect` 与 `/exchange` 会返回 `403`，导致所有 OAuth 客户端请求表现为 `401`。
 - **泄露后的影响评估**：
-  - 若使用**管理员账号**签发该 Key：攻击者可调用 `/api/v1/admin/*`（管理用户与 OAuth Client）并操作该管理员可见的全部资源——**强烈禁止**。
+  - 若使用**管理员账号**签发该 Key：攻击者可调用 `/api/v1/admin/*`（管理用户与 OAuth Client）并操作该管理员可见的全部资源——**多用户/团队部署强烈不建议**（单人自用实例可结合自身风险承受度自行权衡）。
   - 若使用**专用非管理员服务账号**签发该 Key：攻击者**无法**调用任何管理员接口（`403`），**无法**读写其他用户的私有或团队条目（L4 资源隔离阻止），也**无法**在没有用户有效 `at_` 令牌的情况下凭空换取其他用户的下游令牌（`/exchange` 强校验 `subject_token` 签名与数据库状态）。泄露暴露面被收敛为：以该空服务账号自身身份操作公开/自建条目，以及在已窃取他人有效 `at_` 令牌的前提下调用自省/换取接口。
 - **推荐部署规范**：
   1. 在 PeekView 中注册一个**专用非管理员服务账号**（如 `mcp-service`，确认 `is_admin=false`），**不存放任何业务条目、不加入任何 Team**。

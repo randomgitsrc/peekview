@@ -40,8 +40,10 @@ The star of the show. Pass any PeekView link and get clean structured JSON back 
 |------|-------------|
 | `create_entry` (remote) | Create an entry from content in the LLM context |
 | `publish_files` (local) | Publish local files/directories (respects `allowed_paths`) |
-| `list_entries` | List/search entries (optional project filter) |
-| `delete_entry` | Delete an entry |
+| `list_entries` | List/search entries (optional project/team filter) |
+| `list_teams` | List teams accessible to the authenticated user |
+| `get_profile` | Return stable authenticated user profile (supports ChatGPT multi-account identification) |
+| `delete_entry` | Delete an entry (requires `delete` scope under OAuth) |
 
 ## Quick Start
 
@@ -101,6 +103,11 @@ claude mcp add peekview \
 | `server.path_namespaces` | — | — | Docker container path aliases (config file only) |
 | `server.trust_all_paths` | `MCP_TRUST_ALL_PATHS` | `false` | Dangerous: skip path allowlist |
 | `logging.level` | `MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `server.public_url` | `MCP_PUBLIC_URL` | `PEEKVIEW_PUBLIC_URL` | Public base URL of MCP Server (used for RFC 9728 PRM `resource` & OAuth audience in dual-origin setups) |
+| `oauth.enabled` | `MCP_OAUTH_ENABLED` | `false` | Enable OAuth 2.1 remote multi-user authentication (default `false`: `pv_` API key mode) |
+| `oauth.issuer_url` | `MCP_OAUTH_ISSUER_URL` | `PEEKVIEW_URL` | PeekView OAuth Authorization Server issuer URL |
+| — | `MCP_OAUTH_SCOPES` | `read,write,delete` | PRM `scopes_supported` list (align with backend `PEEKVIEW_OAUTH__ALLOWED_SCOPES`) |
+| `peekview.api_key` | `PEEKVIEW_API_KEY` | — | Required when `MCP_OAUTH_ENABLED=true`: first-party service `pv_` key for `/oauth/introspect` & `/exchange` |
 
 Precedence: **CLI options > env vars > config file** (`~/.peekview/mcp-config.yaml`).
 
@@ -180,12 +187,16 @@ volumes:
 
 ## Authentication
 
-Each user authenticates with their own PeekView API key; the MCP Server validates and forwards it per request:
+Two authentication modes are supported:
+
+1. **API Key mode (default, `MCP_OAUTH_ENABLED=false`)** — each user passes their own `pv_` API key:
 
 ```
 Agent (Alice) → Bearer pv_alice → MCP Server → validate via /auth/me → PeekView (Alice's entries)
 Agent (Bob)   → Bearer pv_bob   → MCP Server → validate via /auth/me → PeekView (Bob's entries)
 ```
+
+2. **OAuth 2.1 multi-user mode (`MCP_OAUTH_ENABLED=true`)** — for remote MCP clients such as Google Gemini and OpenAI ChatGPT. Inbound client `at_` tokens are **never** passed through to business APIs; the MCP Server verifies and exchanges them via `/api/v1/auth/oauth/exchange` for short-lived per-user downstream tokens (`aud=peekview-api`) preserving the exact user identity and granted scope subset. See [OAuth Deployment Guide](../../docs/process/oauth-deployment.md) for full backend + MCP setup.
 
 ## Troubleshooting
 

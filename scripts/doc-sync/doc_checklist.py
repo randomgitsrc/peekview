@@ -51,7 +51,7 @@ CHANGE_TYPES: list[ChangeType] = [
             ("CLAUDE.md",                        "更新 Current Version",             True),
             ("INDEX.md",                         "更新 当前版本",                    True),
             ("CHANGELOG.md",                     "添加新版本记录及变更内容",          True),
-            ("docs/process/active-tasks.md",     "更新 当前版本已发布",              True),
+            ("agate-workspace/tasks/active-tasks.md",     "更新 当前版本已发布",              True),
             ("backend/README.md",                "更新 health 返回示例中的版本号",    False),
         ],
     ),
@@ -67,7 +67,7 @@ CHANGE_TYPES: list[ChangeType] = [
         docs=[
             ("README.md",                "如有新功能，更新功能特性列表",              False),
             ("backend/README.md",        "更新 API 端点文档",                        True),
-            ("docs/DEPLOYMENT.md",       "如有破坏性变更，更新部署说明",             False),
+            ("docs/guides/DEPLOYMENT.md",       "如有破坏性变更，更新部署说明",             False),
             ("FEATURES.md",              "运行 make update-docs 自动生成",           True),
             ("CHANGELOG.md",             "记录 API 变更",                           True),
         ],
@@ -97,8 +97,8 @@ CHANGE_TYPES: list[ChangeType] = [
         docs=[
             ("README.md",           "更新环境变量表格",          True),
             ("CLAUDE.md",           "更新配置表格",              True),
-            ("docs/DEPLOYMENT.md",  "更新部署配置说明",          True),
-            ("docs/DEBUGGING.md",   "如涉及调试配置，同步更新",  False),
+            ("docs/guides/DEPLOYMENT.md",  "更新部署配置说明",          True),
+            ("docs/guides/DEBUGGING.md",   "如涉及调试配置，同步更新",  False),
             ("CHANGELOG.md",        "记录配置变更",             True),
         ],
     ),
@@ -128,7 +128,7 @@ CHANGE_TYPES: list[ChangeType] = [
             "frontend-v3/package.json",
         ],
         docs=[
-            ("docs/DEPLOYMENT.md", "如有安装步骤变化，更新部署文档", False),
+            ("docs/guides/DEPLOYMENT.md", "如有安装步骤变化，更新部署文档", False),
             ("CHANGELOG.md",       "记录重要依赖变更",              False),
         ],
     ),
@@ -144,7 +144,7 @@ CHANGE_TYPES: list[ChangeType] = [
         ],
         docs=[
             ("README.md",          "更新认证相关说明",     False),
-            ("docs/DEPLOYMENT.md", "更新安全配置说明",     False),
+            ("docs/guides/DEPLOYMENT.md", "更新安全配置说明",     False),
             ("CHANGELOG.md",       "记录安全/认证变更",    True),
         ],
     ),

@@ -31,7 +31,7 @@ if grep -n "PEEKVIEW_DATA_DIR=" backend/peekview/cli.py | grep -v "STORAGE__DATA
 fi
 
 # 检查文档中的环境变量表
-DOC_FILES="README.md CLAUDE.md backend/README.md docs/DEPLOYMENT.md docs/DEBUGGING.md docs/process/debug-lessons.md docs/process/debug-workflow.md"
+DOC_FILES="README.md README.zh-CN.md CLAUDE.md backend/README.md docs/guides/DEPLOYMENT.md docs/guides/DEBUGGING.md docs/notes/debug-lessons.md docs/process/debug-workflow.md"
 
 for file in $DOC_FILES; do
     if [ -f "$file" ]; then
@@ -50,9 +50,9 @@ fi
 echo ""
 echo "→ 检查 systemd 服务配置..."
 
-if [ -f "docs/DEPLOYMENT.md" ]; then
-    if grep "Environment=PEEKVIEW_HOST" docs/DEPLOYMENT.md | grep -v "SERVER__HOST" > /dev/null 2>&1; then
-        echo "  ✗ docs/DEPLOYMENT.md: systemd 配置使用旧格式"
+if [ -f "docs/guides/DEPLOYMENT.md" ]; then
+    if grep "Environment=PEEKVIEW_HOST" docs/guides/DEPLOYMENT.md | grep -v "SERVER__HOST" > /dev/null 2>&1; then
+        echo "  ✗ docs/guides/DEPLOYMENT.md: systemd 配置使用旧格式"
         OLD_PATTERNS_FOUND=1
     else
         echo "  ✓ systemd 配置使用正确的命名格式"
@@ -66,7 +66,7 @@ if [ $OLD_PATTERNS_FOUND -eq 1 ]; then
     echo ""
     echo "发现旧格式环境变量！请更新以下文档:"
     echo "  - 环境变量格式: PEEKVIEW_DATA_DIR → PEEKVIEW_STORAGE__DATA_DIR"
-    echo "  - 参考文档: docs/process/doc-sync-guide.md"
+    echo "  - 参考文档: docs/process/doc-sync-pipeline.md"
     exit 1
 else
     echo "✓ 所有文档与代码保持一致"
