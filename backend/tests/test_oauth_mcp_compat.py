@@ -1017,3 +1017,104 @@ async def test_closeout_non_admin_service_key_and_grant_revocation(tmp_path: Pat
 
         r_me_after = await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {downstream_at}"})
         assert r_me_after.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_service_account_cannot_cross_user_or_team_resource_boundaries(tmp_path: Path):
+    """Negative boundary test: the dedicated non-admin MCP service account pv_ key
+    must NOT read, list, or delete another user's private or team-scoped resources,
+    must NOT call admin endpoints, and must NOT forge tokens without a valid subject_token."""
+    issuer = "https://peek.example.com"
+    app = _create_app(tmp_path, issuer_url=issuer, client_registration="dynamic")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=issuer) as ac:
+        # 1. Alice (admin) registers
+        r_alice = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "alice_boundary", "password": "Password123!"},
+        )
+        assert r_alice.status_code in (200, 201)
+        alice_h = {"Authorization": f"Bearer {r_alice.json()['access_token']}"}
+
+        # 2. Dedicated non-admin service user registers (0 entries, 0 teams)
+        r_svc = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "mcp_svc_boundary", "password": "Password123!"},
+        )
+        assert r_svc.status_code in (200, 201)
+        svc_jwt = r_svc.json()["access_token"]
+        svc_me = (await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {svc_jwt}"})).json()
+        assert svc_me["is_admin"] is False
+
+        r_key = await ac.post(
+            "/api/v1/apikeys",
+            headers={"Authorization": f"Bearer {svc_jwt}"},
+            json={"name": "mcp-service-caller"},
+        )
+        assert r_key.status_code == 201
+        svc_key_h = {"Authorization": f"Bearer {r_key.json()['key']}"}
+
+        # 3. Alice creates a private entry
+        r_priv = await ac.post(
+            "/api/v1/entries",
+            headers=alice_h,
+            json={
+                "summary": "Alice Top Secret Private Doc",
+                "is_public": False,
+                "files": [{"filename": "secret.md", "content": "private-payload"}],
+            },
+        )
+        assert r_priv.status_code in (200, 201), r_priv.text
+        priv_slug = r_priv.json()["slug"]
+
+        # 4. Alice creates a team and a team-only entry (service user is NOT a member)
+        r_team = await ac.post(
+            "/api/v1/teams",
+            headers=alice_h,
+            json={"name": "Core Eng", "slug": "core-eng"},
+        )
+        assert r_team.status_code == 201, r_team.text
+        team_id = r_team.json()["slug"]
+
+        r_team_entry = await ac.post(
+            "/api/v1/entries",
+            headers=alice_h,
+            json={
+                "summary": "Core Eng Internal Spec",
+                "is_public": False,
+                "team_id": team_id,
+                "files": [{"filename": "spec.md", "content": "team-only-payload"}],
+            },
+        )
+        assert r_team_entry.status_code in (200, 201), r_team_entry.text
+        team_slug = r_team_entry.json()["slug"]
+
+        # 5. Service key negative checks on Alice's PRIVATE entry
+        r_list = await ac.get("/api/v1/entries", headers=svc_key_h)
+        assert r_list.status_code == 200
+        visible_slugs = {item["slug"] for item in r_list.json().get("items", [])}
+        assert priv_slug not in visible_slugs
+        assert team_slug not in visible_slugs
+
+        assert (await ac.get(f"/api/v1/entries/{priv_slug}", headers=svc_key_h)).status_code == 404
+        assert (await ac.get(f"/api/v1/entries/{priv_slug}/raw", headers=svc_key_h)).status_code == 404
+        assert (await ac.delete(f"/api/v1/entries/{priv_slug}", headers=svc_key_h)).status_code == 404
+
+        # 6. Service key negative checks on Alice's TEAM entry & team metadata
+        assert (await ac.get(f"/api/v1/entries/{team_slug}", headers=svc_key_h)).status_code == 404
+        assert (await ac.get(f"/api/v1/entries/{team_slug}/raw", headers=svc_key_h)).status_code == 404
+        assert (await ac.delete(f"/api/v1/entries/{team_slug}", headers=svc_key_h)).status_code == 404
+        assert (await ac.get("/api/v1/teams/core-eng", headers=svc_key_h)).status_code in (403, 404)
+
+        # 7. Service key cannot access admin endpoints or forge tokens without valid subject_token
+        assert (await ac.get("/api/v1/admin/oauth/clients", headers=svc_key_h)).status_code == 403
+        r_forge = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers=svc_key_h,
+            json={"subject_token": "at_forged_subject_token"},
+        )
+        assert r_forge.status_code == 401
+
+        # 8. Positive control: Alice's private & team entries remain intact and accessible to Alice
+        assert (await ac.get(f"/api/v1/entries/{priv_slug}", headers=alice_h)).status_code == 200
+        assert (await ac.get(f"/api/v1/entries/{team_slug}", headers=alice_h)).status_code == 200
