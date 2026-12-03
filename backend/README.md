@@ -126,7 +126,7 @@ remote:
 ### Health
 
 ```
-GET /health → { "status": "ok", "version": "0.28.0" }
+GET /health → { "status": "ok", "version": "0.29.0" }
 ```
 
 ### Entries
