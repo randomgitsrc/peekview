@@ -870,3 +870,150 @@ async def test_review_cimd_rejects_oversized_streaming_body():
                 http_client=mock_client,
                 skip_dns_check=True,
             )
+
+
+@pytest.mark.asyncio
+async def test_closeout_non_admin_service_key_and_grant_revocation(tmp_path: Path):
+    """Verify dedicated non-admin service account can introspect/exchange without admin access,
+    and grant revocation immediately invalidates both inbound and exchanged downstream tokens."""
+    issuer = "https://peek.example.com"
+    mcp_resource = "https://mcp.example.com/mcp"
+    redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+    app = _create_app(tmp_path, issuer_url=issuer, client_registration="dynamic")
+    verifier = "closeout-verifier-" + "f" * 40
+    challenge = _make_pkce_challenge(verifier)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=issuer) as ac:
+        # 1. Alice (first user = admin) registers
+        r_alice = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "alice_closeout", "password": "Password123!"},
+        )
+        assert r_alice.status_code in (200, 201)
+        alice_h = {"Authorization": f"Bearer {r_alice.json()['access_token']}", "Origin": issuer}
+
+        # 2. Dedicated non-admin service user registers (second user -> is_admin=False)
+        r_svc = await ac.post(
+            "/api/v1/auth/register",
+            json={"username": "mcp_service_bot", "password": "Password123!"},
+        )
+        assert r_svc.status_code in (200, 201)
+        svc_jwt = r_svc.json()["access_token"]
+        svc_me = (await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {svc_jwt}"})).json()
+        assert svc_me["is_admin"] is False
+
+        # Service user creates a full-scope pv_ key (no scopes restriction)
+        r_key = await ac.post(
+            "/api/v1/apikeys",
+            headers={"Authorization": f"Bearer {svc_jwt}"},
+            json={"name": "mcp-svc-key"},
+        )
+        assert r_key.status_code == 201
+        svc_key_h = {"Authorization": f"Bearer {r_key.json()['key']}"}
+
+        # Non-admin service key MUST NOT access admin endpoints (403)
+        r_admin = await ac.get("/api/v1/admin/oauth/clients", headers=svc_key_h)
+        assert r_admin.status_code == 403
+
+        # 3. DCR + Alice PKCE authorize with resource=mcp_resource
+        reg = await ac.post(
+            "/oauth/register",
+            json={
+                "client_name": "Closeout Client",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert reg.status_code == 201
+        cid = reg.json()["client_id"]
+
+        ctx = await ac.get(
+            "/api/v1/oauth/consent-context",
+            headers=alice_h,
+            params={
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "read write",
+                "state": "st1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": mcp_resource,
+            },
+        )
+        assert ctx.status_code == 200
+        dec = await ac.post(
+            "/api/v1/oauth/authorize/consent",
+            headers={**alice_h, "X-CSRF-Token": ctx.json()["csrf_token"]},
+            json={"decision": "approve", "client_id": cid, "state": "st1"},
+        )
+        assert dec.status_code == 200
+        code = parse_qs(urlparse(dec.json()["redirect_to"]).query)["code"][0]
+
+        tok = (
+            await ac.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": cid,
+                    "code_verifier": verifier,
+                    "resource": mcp_resource,
+                },
+            )
+        ).json()
+        inbound_at = tok["access_token"]
+
+        # 4. Non-admin service key CAN introspect & exchange Alice's inbound token
+        r_intro = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            headers=svc_key_h,
+            json={"token": inbound_at, "expected_audience": mcp_resource},
+        )
+        assert r_intro.status_code == 200
+        assert r_intro.json()["active"] is True
+        assert r_intro.json()["username"] == "alice_closeout"
+        assert sorted(r_intro.json()["scopes"]) == ["read", "write"]
+
+        r_exch = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers=svc_key_h,
+            json={"subject_token": inbound_at, "expected_audience": mcp_resource},
+        )
+        assert r_exch.status_code == 200
+        downstream_at = r_exch.json()["access_token"]
+        assert downstream_at != inbound_at
+        assert sorted(r_exch.json()["scopes"]) == ["read", "write"]
+
+        # Downstream token works on /api/v1/auth/me before revocation
+        r_me = await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {downstream_at}"})
+        assert r_me.status_code == 200
+        assert r_me.json()["username"] == "alice_closeout"
+
+        # 5. Alice revokes her grant -> BOTH inbound & exchanged downstream tokens die immediately
+        grants = (await ac.get("/api/v1/auth/oauth/grants", headers=alice_h)).json()
+        grant_list = grants.get("items") or grants.get("grants") or []
+        assert len(grant_list) == 1
+        grant_id = grant_list[0]["grant_id"]
+
+        r_rev = await ac.delete(f"/api/v1/auth/oauth/grants/{grant_id}", headers=alice_h)
+        assert r_rev.status_code in (200, 204)
+
+        r_intro_after = await ac.post(
+            "/api/v1/auth/oauth/introspect",
+            headers=svc_key_h,
+            json={"token": inbound_at, "expected_audience": mcp_resource},
+        )
+        assert r_intro_after.status_code == 200
+        assert r_intro_after.json()["active"] is False
+
+        r_exch_after = await ac.post(
+            "/api/v1/auth/oauth/exchange",
+            headers=svc_key_h,
+            json={"subject_token": inbound_at, "expected_audience": mcp_resource},
+        )
+        assert r_exch_after.status_code == 401
+
+        r_me_after = await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {downstream_at}"})
+        assert r_me_after.status_code == 401

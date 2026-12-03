@@ -153,7 +153,7 @@ function setupDownstreamOAuthMocks(options?: {
         token_type: 'Bearer',
         expires_in: 3600,
         refresh_token: 'rt_mcp_downstream_rotated',
-        scope: 'read write delete',
+        scope: 'read write',
       });
     }),
     http.get(`${BASE_URL}/api/v1/auth/me`, ({ request: req }) => {
@@ -1041,5 +1041,69 @@ describe('B2: 下游凭证换取一次并被复用（轮换与每请求换取互
     expect(afterRestart.status).toBe(200);
     expect(spentRefreshTokens).toContain('rt_mcp_downstream_rotated');
     expect(spentRefreshTokens).not.toContain('rt_mcp_downstream_refresh');
+  });
+});
+
+
+describe('Legacy MCP_OAUTH_REFRESH_TOKEN scope containment guard', () => {
+  it('rejects with 401 when static downstream token scopes exceed inbound grant scopes', async () => {
+    mockServer.use(
+      http.post(`${BASE_URL}/api/v1/auth/oauth/introspect`, () => {
+        return HttpResponse.json({
+          active: true,
+          user_id: 1,
+          username: 'alice',
+          scopes: ['read'],
+        });
+      }),
+      http.get(`${BASE_URL}/.well-known/oauth-authorization-server`, () => {
+        return HttpResponse.json({
+          issuer: BASE_URL,
+          authorization_endpoint: `${BASE_URL}/oauth/authorize`,
+          token_endpoint: `${BASE_URL}/oauth/token`,
+        });
+      }),
+      http.post(`${BASE_URL}/oauth/token`, () => {
+        return HttpResponse.json({
+          access_token: DOWNSTREAM_API_TOKEN,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          refresh_token: 'rt_broader_downstream',
+          scope: 'read write delete',
+        });
+      }),
+      http.get(`${BASE_URL}/api/v1/auth/me`, () => {
+        return HttpResponse.json({ id: 1, username: 'alice', is_active: true, is_admin: false });
+      }),
+    );
+
+    const client = new PeekViewClient({
+      peekviewUrl: BASE_URL,
+      oauthEnabled: true,
+      oauthClientId: 'mcp',
+      oauthRefreshToken: 'rt_mcp_downstream_refresh',
+      apiKey: MCP_INTROSPECTION_API_KEY,
+    });
+    const config = makeServerConfig({
+      oauthEnabled: true,
+      oauthClientId: 'mcp',
+      oauthRefreshToken: 'rt_mcp_downstream_refresh',
+      apiKey: MCP_INTROSPECTION_API_KEY,
+    });
+    const app = createExpressApp(createTools(client, config), config, client);
+
+    const res = await request(app)
+      .post('/mcp')
+      .set('Authorization', `Bearer ${CLIENT_OAUTH_TOKEN}`)
+      .set('Content-Type', 'application/json')
+      .set('Accept', 'application/json, text/event-stream')
+      .send({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/list',
+        params: {},
+      });
+
+    expect(res.status).toBe(401);
   });
 });

@@ -44,11 +44,13 @@ interface DownstreamGrant {
   expiresAt: number;
   userId: number;
   username: string;
+  scopes?: string[];
 }
 
 export interface OAuthIdentity {
   id: number;
   username: string;
+  scopes?: string[];
 }
 
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
@@ -255,11 +257,16 @@ export class PeekViewClient {
         });
       }
 
+      const scopes =
+        typeof data.scope === 'string'
+          ? data.scope.split(/\s+/).filter(Boolean)
+          : undefined;
       return {
         accessToken: rotatedAccessToken,
         expiresAt: Date.now() + expiresIn * 1000,
         userId: -1,
         username: '',
+        ...(scopes ? { scopes } : {}),
       };
     } catch (e) {
       clearTimeout(timeout);
@@ -307,6 +314,7 @@ export class PeekViewClient {
   private async introspectToken(
     tokenUnderInspection: string,
     callerToken: string,
+    expectedAudience?: string,
   ): Promise<OAuthIdentity | null> {
     if (tokenUnderInspection === callerToken) {
       return null;
@@ -322,7 +330,10 @@ export class PeekViewClient {
           'Authorization': `Bearer ${callerToken}`,
           'X-PeekView-Source': 'mcp',
         },
-        body: JSON.stringify({ token: tokenUnderInspection }),
+        body: JSON.stringify({
+          token: tokenUnderInspection,
+          ...(expectedAudience ? { expected_audience: expectedAudience } : {}),
+        }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -333,6 +344,7 @@ export class PeekViewClient {
         active?: unknown;
         user_id?: unknown;
         username?: unknown;
+        scopes?: unknown;
       };
       if (data?.active !== true) {
         return null;
@@ -340,7 +352,14 @@ export class PeekViewClient {
       if (typeof data.user_id !== 'number' || typeof data.username !== 'string') {
         return null;
       }
-      return { id: data.user_id, username: data.username };
+      const scopes = Array.isArray(data.scopes)
+        ? data.scopes.filter((item): item is string => typeof item === 'string' && item.length > 0)
+        : undefined;
+      return {
+        id: data.user_id,
+        username: data.username,
+        ...(scopes !== undefined ? { scopes } : {}),
+      };
     } catch (e) {
       clearTimeout(timeout);
       if (e instanceof Error && e.name === 'AbortError') {
@@ -377,7 +396,19 @@ export class PeekViewClient {
     const cacheKey = createHash('sha256').update(subjectToken).digest('hex');
     const cached = this.exchangedGrants.get(cacheKey);
     if (cached && cached.expiresAt - DOWNSTREAM_EXPIRY_SKEW_MS > Date.now()) {
-      return cached;
+      // Re-verify inbound token state so grant/token revocation takes effect immediately
+      // without minting a new downstream token row on every request.
+      const stillActive = await this.introspectToken(
+        subjectToken,
+        callerToken,
+        this.oauthResourceUrl,
+      );
+      if (stillActive && stillActive.id === cached.userId) {
+        return cached;
+      }
+      this.exchangedGrants.delete(cacheKey);
+      this.issuedDownstreamTokens.delete(cached.accessToken);
+      return null;
     }
     if (cached) {
       this.exchangedGrants.delete(cacheKey);
@@ -487,7 +518,11 @@ export class PeekViewClient {
     // from the MCP client." So the inbound token is NEVER sent as a Bearer
     // credential. Instead this server authenticates as itself (`pv_` key) and
     // hands the token under inspection to the introspection endpoint in the body.
-    const inboundUser = await this.introspectToken(incomingOAuthToken, this.apiKey);
+    const inboundUser = await this.introspectToken(
+      incomingOAuthToken,
+      this.apiKey,
+      this.oauthResourceUrl,
+    );
     if (!inboundUser) {
       return null;
     }
@@ -500,10 +535,33 @@ export class PeekViewClient {
         this.currentGrant = null;
         return null;
       }
-      this.currentGrant = { ...grant, ...downstreamUser };
+      this.currentGrant = { ...grant, userId: downstreamUser.id, username: downstreamUser.username };
     }
 
     if (downstreamUser.id !== inboundUser.id) {
+      return null;
+    }
+
+    // Legacy single-user MCP_OAUTH_REFRESH_TOKEN guard: never allow the static
+    // downstream token to exceed the inbound OAuth grant's scopes (fail closed).
+    const inboundScopes = inboundUser.scopes ?? [];
+    if (inboundScopes.length === 0) {
+      return null;
+    }
+    let downstreamScopes = grant.scopes;
+    if (!downstreamScopes || downstreamScopes.length === 0) {
+      const inspectedDownstream = await this.introspectToken(grant.accessToken, this.apiKey);
+      downstreamScopes = inspectedDownstream?.scopes;
+      if (downstreamScopes && downstreamScopes.length > 0 && this.currentGrant) {
+        this.currentGrant = { ...this.currentGrant, scopes: downstreamScopes };
+      }
+    }
+    if (!downstreamScopes || downstreamScopes.length === 0) {
+      return null;
+    }
+    const inboundScopeSet = new Set(inboundScopes);
+    const withinInboundGrant = downstreamScopes.every((scope) => inboundScopeSet.has(scope));
+    if (!withinInboundGrant) {
       return null;
     }
 
